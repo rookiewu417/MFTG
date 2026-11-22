@@ -44,4 +44,4 @@ def test_month_blocks_cover_the_half_year():
 
 def test_label_horizons_match_label_definitions():
     # y_h = open(t+1) -> open(t+1+h), so the label is known at the open of t+1+h
-    assert LABEL_H == {'y5': 6, 'y10': 11, 'y20': 21}
+    assert LABEL_H == {f'y{h}': h + 1 for h in (1, 2, 3, 5, 10, 20)}

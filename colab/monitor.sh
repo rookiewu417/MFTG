@@ -3,9 +3,9 @@
 # Jobs per session come from build/keeper/jobs_<SES>.tsv (tag, lane, args, out, script, critical|normal).
 # Writes build/keeper/STATUS.md; appends ALERT lines to build/keeper/alerts.log for: session gone before its supervisor
 # finished, failed jobs (critical ones re-queued as <tag>_r1/_r2, max 2), running job whose log has not grown for 60 min.
-K=/home/ivenwu/projects/MFTG/build/keeper; SESS="$*"
+MFTG_ROOT=${MFTG_ROOT:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}; K=$MFTG_ROOT/build/keeper; SESS="$*"
 acct() { cat $K/account_$1 2>/dev/null || echo main; }
-colab_as() { local a=$(acct $1); shift; if [ "$a" = main ]; then colab "$@"; else COLAB_ACCT=$a /home/ivenwu/projects/MFTG/colab/acct/colab "$@"; fi; }
+colab_as() { local a=$(acct $1); shift; if [ "$a" = main ]; then colab "$@"; else COLAB_ACCT=$a $MFTG_ROOT/colab/acct/colab "$@"; fi; }
 alert() { echo "$(date '+%F %T') ALERT $*" >> $K/alerts.log; }
 note() { echo "$(date '+%F %T') $*" >> $K/alerts.log; }
 note "monitor start: $SESS"
@@ -53,7 +53,7 @@ while [ -n "$SESS" ]; do
     done < $J
     echo
   done
-  echo "本地预测文件: $(find /home/ivenwu/projects/MFTG/runs/mftg -newer $K/.round_start -name '*_pred.npz' | wc -l) 个（本轮新增）"
+  echo "本地预测文件: $(find $MFTG_ROOT/runs/mftg -newer $K/.round_start -name '*_pred.npz' | wc -l) 个（本轮新增）"
   for x in $(echo $SESS | tr ' ' '\n' | sort -u); do echo "$x [$(acct $x)]: $(colab_as $x usage 2>/dev/null | head -n 2 | tr '\n' ' ')"; echo; done
   } > $K/STATUS.md.tmp && mv $K/STATUS.md.tmp $K/STATUS.md
   SESS=$(echo $next)

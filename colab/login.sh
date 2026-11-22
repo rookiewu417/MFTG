@@ -3,5 +3,5 @@
 # main stays the default login (~/.config/colab-cli/token.json).
 set -e
 [ -n "$1" ] && [ "$1" != main ] || { echo "usage: colab/login.sh NAME (NAME != main)"; exit 1; }
-mkdir -p /home/ivenwu/.colab-accounts/$1
-COLAB_ACCT=$1 /home/ivenwu/projects/MFTG/colab/acct/colab usage
+. "$(dirname "$(readlink -f "$0")")/env.sh"; mkdir -p $COLAB_ACCOUNTS/$1
+COLAB_ACCT=$1 $MFTG_ROOT/colab/acct/colab usage

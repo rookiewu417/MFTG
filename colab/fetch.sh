@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: [SES=<session>] [LINE=mftg|repro] fetch.sh TAG...  -> downloads /content/out/<TAG> (+ <TAG>.log) into runs/$LINE/
 set -e
-. /home/ivenwu/projects/MFTG/colab/env.sh
+. "$(dirname "$(readlink -f "$0")")/env.sh"
 D=$MFTG_ROOT/runs/$LINE; mkdir -p "$D"
 for t in "$@"; do
   echo "import subprocess; subprocess.run('cd /content/out && tar -czf /content/$t.tgz $t $t.log', shell=True)" | timeout 300 colab exec -s $SES >/dev/null 2>&1

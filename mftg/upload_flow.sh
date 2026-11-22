@@ -1,11 +1,13 @@
 #!/bin/bash
-cd /home/ivenwu/projects/MFTG
-. /home/ivenwu/projects/MFTG/colab/env.sh; S=$SCRATCH
+# usage: SES=<session> [X=x | B=lob] mftg/upload_flow.sh   -> uploads train_mftg.py and build/mftg/upload_$B (mftg/pack.sh flow / flowx / lob)
+. "$(dirname "$(readlink -f "$0")")/../colab/env.sh"; S=$SCRATCH
+cd $MFTG_ROOT
 colab upload -s $SES mftg/train_mftg.py /content/code/train_mftg.py 2>&1 | grep -i fail
-for p in build/mftg/upload_flow/flow.tgz.part*; do
+B=${B:-flow$X}
+for p in build/mftg/upload_$B/$B.tgz.part*; do
   for try in 1 2 3 4 5; do
     if colab upload -s $SES $p /content/up/$(basename $p) 2>&1 | grep -q Uploaded; then echo "ok $(basename $p) $(date +%T)"; break; fi
     echo "retry $try $(basename $p)"; sleep 5
   done
 done
-echo done > $S/FLOW_DONE; colab upload -s $SES $S/FLOW_DONE /content/up/FLOW_DONE 2>&1 | grep -i upload; echo FLOW_UPLOAD_DONE
+M=${B^^}_DONE; echo done > $S/$M; colab upload -s $SES $S/$M /content/up/$M 2>&1 | grep -i upload; echo ${M}_UPLOADED

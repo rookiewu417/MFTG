@@ -44,3 +44,4 @@ data/
 *.tgz.part*
 *.zip
 *.7z
+colab/env.local.sh

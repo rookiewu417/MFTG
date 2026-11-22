@@ -4,7 +4,7 @@
 # build/keeper/jobs_SES.tsv, then starts vps_watch.sh there (niced). Local keeper/supervisor can keep running or be closed.
 set -e
 SES=$1; [ -n "$SES" ] || { echo "usage: colab/vps_push.sh SES"; exit 1; }
-. /home/ivenwu/projects/MFTG/colab/env.sh
+. "$(dirname "$(readlink -f "$0")")/env.sh"
 [ "$ACCT" = main ] && CFG=~/.config/colab-cli || CFG=~/.colab-accounts/$ACCT/.config/colab-cli
 M=$SCRATCH/manifest_$SES.tsv
 # tag, remote dir (<out>/<--name>), blocks

@@ -1,4 +1,4 @@
-"""--intra_center, --half_life and multi-label runs: unit checks plus a tiny end-to-end CPU run on synthetic data."""
+"""--intra_center, --half_life, multi-label, --flow 2 / --intra_demean / --demean 2 runs: unit checks plus a tiny end-to-end CPU run on synthetic data."""
 import sys; from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # mftg/
 import json, subprocess
 import numpy as np
@@ -49,6 +49,9 @@ def _synthetic(root, T=700, N=120):
     np.save(root / 'intra.npy', it)
     np.save(root / 'market.npy', rng.normal(size=(T, 10)).astype(np.float32))
     np.save(root / 'extra.npy', rng.normal(size=(T, N, 6)).astype(np.float16))
+    np.save(root / 'flow.npy', rng.normal(size=(T, N, 48, 2)).astype(np.float16))
+    np.save(root / 'flow_x.npy', rng.normal(size=(T, N, 48, 3)).astype(np.float16))
+    lob = rng.normal(size=(T, N, 48, 4)).astype(np.float16); lob[:T // 2] = 0; np.save(root / 'lob.npy', lob)   # order book only later
 
 
 OPTION_SETS = [
@@ -57,6 +60,16 @@ OPTION_SETS = [
     ['--mkt', '2', '--rnn', 'lstm', '--no_intra', '1'],
     ['--extra', '1'],
     ['--extra', '1', '--mkt', '2', '--no_intra', '1'],
+    ['--extra', '1', '--xmode', '1', '--xdrop', '0.2', '--no_intra', '1'],
+    ['--extra', '1', '--xmode', '1', '--extra_cpu', '1', '--no_intra', '1'],
+    ['--extra', '1', '--xmode', '1', '--xlr', '0.2', '--xh', '16', '--demean', '1', '--vol_label', '20', '--no_intra', '1'],
+    ['--extra', '1', '--xdrop', '0.2', '--demean', '1'],
+    ['--extra', '1', '--xmode', '1', '--flow', '1', '--vol_label', '20'],                  # intraday member + factor branch
+    ['--extra', '1', '--xmode', '1', '--flow', '1', '--extra_cpu', '1', '--xdrop', '0.3'],
+    ['--flow', '1', '--intra_demean', '1', '--demean', '1'],
+    ['--flow', '2', '--intra_demean', '1', '--demean', '2', '--vol_label', '20'],
+    ['--flow', '1', '--lob', '1'],
+    ['--lob', '1'],
 ]
 
 
@@ -90,3 +103,39 @@ def test_extra_inputs_reach_the_model():
     d = torch.randn(5, 20, 16) * 0.01; d2 = d.clone(); d2[..., 10:] += 1.0
     with torch.no_grad():
         assert not torch.allclose(m(d, None), m(d2, None), atol=1e-4)
+
+
+def test_factor_branch_starts_as_plain_model():
+    torch.manual_seed(0)
+    m = MFTG(d=8, h=8, layers=1, intra=False, nx=6, xmode=1).eval()
+    assert m.dproj.in_features == 10                       # the daily sequence sees only the bar features
+    d = torch.randn(5, 20, 10) * 0.01; xf = torch.randn(5, 6)
+    with torch.no_grad():
+        assert torch.allclose(m(d, None, None, xf), m(d, None), atol=1e-6)      # zero-initialised output layer
+        torch.nn.init.normal_(m.xb[-1].weight)
+        assert not torch.allclose(m(d, None, None, xf), m(d, None), atol=1e-4)
+
+
+def test_extra_keep_selects_columns(tmp_path):
+    a = np.arange(3 * 4 * 5, dtype=np.float16).reshape(3, 4, 5)
+    np.save(tmp_path / 'pack.npy', a)
+    (tmp_path / 'pack_names.json').write_text(json.dumps(['f0', 'f1', 'f2', 'f3', 'f4']))
+    (tmp_path / 'keep.txt').write_text('f3\nf1\n')
+    out = train_mftg.load_extra(tmp_path / 'pack.npy', str(tmp_path / 'keep.txt'))
+    assert out.shape == (3, 4, 2) and np.array_equal(out, a[:, :, [3, 1]])
+    assert np.array_equal(train_mftg.load_extra(tmp_path / 'pack.npy'), a)
+
+
+def test_claim_trains_only_the_claimed_blocks(tmp_path):
+    data = tmp_path / 'e2e'; _synthetic(data)
+    out = tmp_path / 'out' / 'tiny'; out.mkdir(parents=True)
+    np.savez(out / '2024H1_pred.npz', pred=np.zeros(1))         # block already done by the main job
+    cmd = [sys.executable, str(Path(train_mftg.__file__)), '--data', str(data), '--out', str(tmp_path / 'out'), '--name', 'tiny',
+           '--blocks', '2024H1,2024H2', '--seeds', '7', '--neutral', '1', '--refit', '1', '--epochs', '1', '--patience', '1',
+           '--lookback', '20', '--d', '8', '--hidden', '8', '--stride', '10', '--device', 'cpu', '--amp', '0', '--no_intra', '1',
+           '--extra', '1', '--xmode', '1', '--extra_cpu', '1', '--claim', '1']
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert np.load(out / '2024H1_pred.npz')['pred'].shape == (1,)          # untouched
+    z = np.load(out / '2024H2_pred.npz'); assert np.isfinite(z['pred']).all() and len(z['pred']) > 1
+    assert (out / 'args_claim.json').exists() and not (out / 'args.json').exists()

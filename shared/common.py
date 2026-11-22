@@ -6,14 +6,14 @@ import pandas as pd
 import duckdb
 
 LAKE = Path(os.environ.get('MFTG_LAKE', '/home/ivenwu/projects/data/ashare'))   # override to build on another host
-CERES = Path('/home/ivenwu/projects/ceres/data')
-CATALOG = Path('/home/ivenwu/projects/ceres/catalog')
+FACTOR_LIB = Path('/home/ivenwu/projects/data/mach')
+CATALOG = Path('/home/ivenwu/projects/data/mach/factors')
 OUT = Path(os.environ.get('MFTG_OUT', '/home/ivenwu/projects/MFTG/build'))   # build/mftg/long/ holds the MFTG long history
 SHARED = OUT / 'shared'   # base/ and axes.npz: panels every line uses
 
 CAL_START = os.environ.get('MFTG_CAL_START', '2018-07-01')   # 6 months of look-back before the first sequence sample (2019-01)
 CAL_END = '2026-09-10'     # last day with daily price in the lake
-TAB_START = '2020-01-02'   # Ceres factor coverage starts here
+TAB_START = '2020-01-02'   # mach factor coverage starts here
 GRID_EVERY = 2             # tabular rows are built on every 2nd trading day ...
 DENSE_START = '2024-07-01' # ... and on every trading day from the first test block on
 

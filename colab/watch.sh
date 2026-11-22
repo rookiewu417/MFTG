@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: watch.sh TAG... -> prints each new result/error line once; exits when the driver queue is empty and idle
-cd /home/ivenwu/projects/MFTG
-. /home/ivenwu/projects/MFTG/colab/env.sh
+. "$(dirname "$(readlink -f "$0")")/env.sh"
+cd $MFTG_ROOT
 S=$SCRATCH
 SEEN=$S/seen_lines.txt; touch $SEEN
 while true; do

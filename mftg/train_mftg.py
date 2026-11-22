@@ -1,13 +1,17 @@
-"""End-to-end track training on Colab: raw 5-min bars + raw daily bars -> score. No factor formulas, no Ceres.
+"""End-to-end track training on Colab: raw 5-min bars + raw daily bars -> score. No factor formulas, no mach.
 
 Data (from mftg/build_mftg.py + base panels) under --data:
   axes.npz, intra.npy [T,N,48,5] fp16, daily.npy [T,N,10] fp16, univ.npy, y10.npy, y5.npy, industry.npy, log_circ_mv.npy
-  (--extra: extra.npy [T,N,K] fp16 from build_extra.py, appended to the daily inputs)
+  (--extra: extra.npy [T,N,K] fp16 from build_extra.py, appended to the daily inputs; --extra_file / --extra_keep pick a pack
+   and a column subset, e.g. the hybrid mach factor pack; --xmode 1 feeds day t's extra inputs to a separate MLP branch
+   instead, added to the sequence state through a zero-initialised layer; --xdrop p drops extra inputs while training)
 Model: per-day intraday Transformer over 48 bars -> attention-pooled day vector (last --days_intra days);
        GRU over the last --lookback days of [daily bar embedding, intraday day vector, has-intraday flag] -> score.
        Options: --rnn patch (PatchTST encoder instead of the GRU), --graph k (correlation-graph peer aggregation before the head),
        --pretrain n (next-day-bar self-supervised epochs first), --sam rho (sharpness-aware minimisation),
-       --weekly n (extra GRU over n weekly bars), --demean 1 (market-relative daily price inputs).
+       --weekly n (extra GRU over n weekly bars), --demean 1 / 2 (market- / industry-relative daily price inputs),
+       --intra_demean 1 (market-relative intraday bars), --flow 2 (extra order-flow channels from build_flowx.py),
+       --lob 1 (order-book channels from build_lob.py, 2024+).
 Loss: -IC against the rank-gauss label (optionally industry+size neutralised, optionally top-quintile weighted,
 optionally plus --pool_w x -IC inside the predicted top --pool_q, optionally risk-adjusted: --vol_label),
 same windows / label / output format as weave/train.py so evaluation is shared with the Weave track.
@@ -21,7 +25,7 @@ from torch import nn
 from scipy.special import ndtri
 
 H = 11
-LABEL_H = {'y5': 6, 'y10': 11, 'y20': 21}   # label end = open of t+H; split() keeps every label inside its window
+LABEL_H = {'y1': 2, 'y2': 3, 'y3': 4, 'y5': 6, 'y10': 11, 'y20': 21}   # label end = open of t+H; split() keeps every label inside its window
 BLOCKS = [  # name, test_start, test_end, val_start, val_label_end, train_label_end  (same as weave/train.py)
     ('2024H2', 20240701, 20241231, 20230703, 20240628, 20230630),
     ('2025H1', 20250101, 20250630, 20240101, 20241231, 20231229),
@@ -52,8 +56,23 @@ t0 = time.time()
 def log(*a): print(f'[{time.time()-t0:7.0f}s]', *a, flush=True)
 
 
+def load_extra(path, keep=''):
+    """extra inputs [T,N,K] fp16; keep = text file of input names (one per line) -> only those columns, in that order.
+    Names come from <pack>_names.json next to the pack (hybrid/build_extra.py writes extra_names.json)."""
+    path = Path(path)
+    if not keep: return np.load(path)
+    nf = path.with_name(path.stem + '_names.json')
+    names = json.loads((nf if nf.exists() else path.with_name('extra_names.json')).read_text())
+    want = [l.strip() for l in Path(keep).read_text().splitlines() if l.strip()]
+    idx = [names.index(w) for w in want]
+    a = np.load(path, mmap_mode='r')
+    out = np.empty(a.shape[:2] + (len(idx),), a.dtype)
+    for s in range(0, a.shape[0], 64): out[s:s + 64] = a[s:s + 64][:, :, idx]       # chunked: fancy index on a memmap is slow
+    return out
+
+
 class Data:
-    def __init__(self, root, label, neutral, dev, lookback, days_intra, flow=False, intra=True, mkt=False, extra=False):
+    def __init__(self, root, label, neutral, dev, lookback, days_intra, flow=False, intra=True, mkt=False, extra=False, extra_keep='', extra_cpu=False):
         r = Path(root)
         ax = np.load(r / 'axes.npz', allow_pickle=True)
         self.dates = pd.DatetimeIndex(ax['dates']); self.codes = ax['codes']
@@ -69,12 +88,18 @@ class Data:
             torch.zeros((self.T, 1, 48, 5), dtype=torch.float16, device=dev).expand(-1, self.N, -1, -1)       # fp16 [T,N,48,5]
         self.daily = torch.from_numpy(np.load(r / 'daily.npy')).to(dev)                           # fp16 [T,N,10]
         self.flow = torch.from_numpy(np.load(r / 'flow.npy', mmap_mode='r')[:]).to(dev) if flow else None   # fp16 [T,N,48,2]
+        self.flowx = torch.from_numpy(np.load(r / 'flow_x.npy', mmap_mode='r')[:]).to(dev) if flow >= 2 else None   # fp16 [T,N,48,3] (build_flowx.py)
         self.mkt = torch.from_numpy(np.load(r / 'market.npy')).to(dev) if mkt else None             # fp32 [T,K] (build_market.py)
-        self.extra = torch.from_numpy(np.load(r / 'extra.npy')).to(dev) if extra else None            # fp16 [T,N,K] (build_extra.py)
+        self.extra = torch.from_numpy(load_extra(r / (extra if isinstance(extra, str) else 'extra.npy'), extra_keep)) if extra else None   # fp16 [T,N,K]
+        if extra and not extra_cpu: self.extra = self.extra.to(dev)        # extra_cpu: stays in host memory, gathered per batch
         self.nx = self.extra.shape[2] if extra else 0
+        self.xmode = 0; self.xf = None        # xmode 1: extra inputs of day t only, for the factor branch (Data.x leaves them in self.xf)
         log('data on gpu', tuple(self.intra.shape), tuple(self.daily.shape), f'{time.time()-t1:.0f}s')
         self._cache = {}; self.train_start = 0; self.train_pool = 0; self.vol_label = 0
         self.LX = lookback; self.mm = None    # LX: days sliced per sample (> L with --weekly); mm: [T,4] market mean (--demean)
+        self.mi = None                        # [T,48,4] market mean of the intraday price channels (--intra_demean)
+        self.lob = None                       # fp16 [T,N,48,4] order-book channels (--lob, build_lob.py, 2024+)
+        self.im = None                        # [T,N,4] fp16 mean of each stock's SW-1 industry (--demean 2)
         self.idxm = np.load(r / 'index_member.npy', mmap_mode='r') if (r / 'index_member.npy').exists() else None
         self.sty = np.load(r / 'styles.npy', mmap_mode='r') if neutral == 2 else None     # beta, volatility, liquidity, momentum
 
@@ -107,14 +132,27 @@ class Data:
         ii = torch.as_tensor(idx, device=self.dev)
         L = self.LX
         d = self.daily[t - L + 1:t + 1, ii].permute(1, 0, 2).float()                           # [B,L,10]
-        if self.mm is not None: d = torch.cat([d[..., :4] - self.mm[t - L + 1:t + 1], d[..., 4:]], -1)   # relative to the market
-        if self.extra is not None: d = torch.cat([d, self.extra[t - L + 1:t + 1, ii].permute(1, 0, 2).float()], -1)   # [B,L,10+nx]
+        if self.im is not None: d = torch.cat([d[..., :4] - self.im[t - L + 1:t + 1, ii].permute(1, 0, 2).float(), d[..., 4:]], -1)   # relative to the industry
+        elif self.mm is not None: d = torch.cat([d[..., :4] - self.mm[t - L + 1:t + 1], d[..., 4:]], -1)   # relative to the market
+        self.xf = None
+        if self.extra is not None:
+            ie = ii if self.extra.device == ii.device else torch.as_tensor(idx)                                 # host copy (--extra_cpu)
+            if self.xmode == 1: self.xf = self.extra[t, ie].to(self.dev).float()                               # [B,nx] day t only
+            else: d = torch.cat([d, self.extra[t - L + 1:t + 1, ie].to(self.dev).permute(1, 0, 2).float()], -1)   # [B,L,10+nx]
         if self.mkt is not None: d = torch.cat([d, self.mkt[t - L + 1:t + 1].expand(len(idx), -1, -1)], -1)   # [B,L,10+K]
         it = self.intra[t - self.Di + 1:t + 1, ii].permute(1, 0, 2, 3).float()                 # [B,Di,48,5]
+        if self.mi is not None:     # relative to the market's path of the same bar; days without bars stay 0
+            has_i = (it[..., 4].sum(-1) > 0).float()[..., None, None]                           # [B,Di,1,1]
+            it = torch.cat([it[..., :4] - self.mi[t - self.Di + 1:t + 1] * has_i, it[..., 4:]], -1)
         if self.flow is not None:
             f = self.flow[t - self.Di + 1:t + 1, ii].permute(1, 0, 2, 3).float()               # [B,Di,48,2]
             has = (f.abs().sum((-1, -2), keepdim=True) > 0).float().expand(-1, -1, 48, 1)
-            it = torch.cat([it, f, has], -1)                                                    # [B,Di,48,8]
+            if self.flowx is not None: f = torch.cat([f, self.flowx[t - self.Di + 1:t + 1, ii].permute(1, 0, 2, 3).float()], -1)   # [B,Di,48,5]
+            it = torch.cat([it, f, has], -1)                                                    # [B,Di,48,8] (11 with --flow 2)
+        if self.lob is not None:
+            l = self.lob[t - self.Di + 1:t + 1, ii].permute(1, 0, 2, 3).float()                # [B,Di,48,4]
+            hl = (l.abs().sum((-1, -2), keepdim=True) > 0).float().expand(-1, -1, 48, 1)
+            it = torch.cat([it, l, hl], -1)                                                     # +5 channels
         return d, it, torch.as_tensor(np.asarray(self.ind[t, idx], np.int64) + 1, device=self.dev).clamp(min=0)
 
     def split(self, blk, stride):
@@ -194,10 +232,15 @@ class CorrGraph(nn.Module):
 
 class MFTG(nn.Module):
     def __init__(self, d=32, h=64, layers=2, intra=True, cin=5, xs=0, n_ind=0, center=0, mkt=0, nmk=10, head='mlp', rnn='gru', nx=0,
-                 patch=5, graph=0, lookback=60, ssl=False, weekly=0):
+                 patch=5, graph=0, lookback=60, ssl=False, weekly=0, xmode=0, xh=128):
         super().__init__()
         self.use_intra = intra; self.cin = cin; self.no_daily = False
         self.xs = None
+        self.xb = None
+        if xmode == 1 and nx:   # factor branch: day-t extra inputs -> MLP -> added to the sequence state; zero output = plain model at start
+            self.xb = nn.Sequential(nn.Linear(nx, xh), nn.SiLU(), nn.Dropout(0.1), nn.Linear(xh, h))
+            nn.init.zeros_(self.xb[-1].weight); nn.init.zeros_(self.xb[-1].bias)
+            nx = 0              # the daily sequence then sees only the 10 bar features
         if xs:      # cross-sectional layer: each stock attends to the other stocks of the same day (+ industry embedding)
             self.iemb = nn.Embedding(n_ind + 1, h)
             self.xs = nn.TransformerEncoder(nn.TransformerEncoderLayer(h, 4, 2 * h, 0.1, batch_first=True, norm_first=True), xs)
@@ -216,7 +259,7 @@ class MFTG(nn.Module):
             nn.init.zeros_(self.wout.weight); nn.init.zeros_(self.wout.bias)    # starts as the plain model
         self.head = RankGLU(h) if head == 'glu' else \
             nn.Sequential(nn.LayerNorm(h), nn.Linear(h, h), nn.SiLU(), nn.Dropout(0.1), nn.Linear(h, 1))
-    def forward(self, d, it, ind=None):                 # d [B,L,10], it [B,Di,48,5], ind [B] industry id + 1 (0 = none)
+    def forward(self, d, it, ind=None, xf=None):        # d [B,L,10], it [B,Di,48,5], ind [B] industry id + 1 (0 = none), xf [B,nx]
         hw = None
         if self.weekly:                                 # d holds 5 * weekly days: weekly bars -> small GRU, main path keeps the last L
             w = d[:, -5 * self.weekly:, :10].reshape(d.shape[0], self.weekly, 5, 10)
@@ -241,6 +284,7 @@ class MFTG(nn.Module):
         o, _ = self.gru(z)
         h = o[:, -1]
         if hw is not None: h = h + hw
+        if self.xb is not None and xf is not None: h = h + self.xb(xf)
         if self.graph is not None: h = self.graph(h, d[..., 3])
         if self.xs is not None: h = self.xs((h + self.iemb(ind)).unsqueeze(0))[0]
         return self.head(h).squeeze(-1)
@@ -281,16 +325,19 @@ def run(D, blk, seed, args):
         bs = len(idx) if model.graph is not None else args.pred_batch     # the graph needs the whole day's cross-section
         for s in range(0, len(idx), bs):
             d, it, ind = D.x(t, idx[s:s + bs])
-            with torch.autocast(**ac): out.append(model(d, it, ind).float().cpu().numpy())
+            with torch.autocast(**ac): out.append(model(d, it, ind, D.xf).float().cpu().numpy())
         return np.concatenate(out)
 
     def fit(days, epochs, val_days=None):
-        model = MFTG(args.d, args.hidden, args.layers, not args.no_intra, cin=8 if args.flow else 5, xs=args.xs,
+        model = MFTG(args.d, args.hidden, args.layers, not args.no_intra, cin={0: 5, 1: 8}.get(args.flow, 11) + 5 * bool(args.lob), xs=args.xs,
                     n_ind=int(D.ind.max()) + 1, center=args.intra_center, mkt=args.mkt,
                     nmk=D.mkt.shape[1] if D.mkt is not None else 10, head=args.head, rnn=args.rnn, nx=D.nx,
-                    patch=args.patch, graph=args.graph, lookback=args.lookback, ssl=args.pretrain > 0, weekly=args.weekly).to(D.dev)
+                    patch=args.patch, graph=args.graph, lookback=args.lookback, ssl=args.pretrain > 0, weekly=args.weekly,
+                    xmode=args.xmode, xh=args.xh).to(D.dev)
         model.no_daily = bool(args.no_daily)
-        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
+        xp = list(model.xb.parameters()) if model.xb is not None else []        # factor branch: own learning rate (--xlr x lr)
+        rest = [p for p in model.parameters() if all(p is not q for q in xp)]
+        opt = torch.optim.AdamW([{'params': rest}] + ([{'params': xp, 'lr': args.lr * args.xlr}] if xp else []), lr=args.lr, weight_decay=args.wd)
         best, best_state, best_ep, bad, hist = -1e9, None, 0, 0, []
         rng = np.random.default_rng(seed)
         for pe in range(args.pretrain):     # features only (no labels): every day before the test window, incl. the label gap
@@ -309,7 +356,11 @@ def run(D, blk, seed, args):
                 q = D.day(t)
                 if 'z' not in q: continue
                 n = len(q['idx']); sel = rng.choice(n, min(n, args.max_batch), replace=False)
-                d, it, ind = D.x(t, q['idx'][sel])
+                d, it, ind = D.x(t, q['idx'][sel]); xf = D.xf
+                if args.xdrop > 0 and D.nx:     # factor dropout: each extra input off for a whole sample (all L days)
+                    keep = (torch.rand(d.shape[0], 1, D.nx, device=d.device) >= args.xdrop).float() / (1 - args.xdrop)
+                    if xf is not None: xf = xf * keep[:, 0]
+                    else: d = torch.cat([d[..., :10], d[..., 10:10 + D.nx] * keep, d[..., 10 + D.nx:]], -1)
                 w = np.ones(n, np.float32)
                 if args.top_w > 0:
                     u = (pd.Series(q['z']).rank().to_numpy() - 0.5) / n; w *= 1.0 + args.top_w * (u >= 0.8)
@@ -318,7 +369,7 @@ def run(D, blk, seed, args):
                 if args.cap_w > 0:          # emphasise large caps: weight grows with the circulating-cap percentile
                     lm = D.lmv[t, q['idx']]; us = (pd.Series(lm).rank().to_numpy() - 0.5) / n
                     w *= 1.0 + args.cap_w * np.nan_to_num(us, nan=0.5) ** 2
-                with torch.autocast(**ac): p = model(d, it, ind)
+                with torch.autocast(**ac): p = model(d, it, ind, xf)
                 yb, wb = torch.from_numpy(q['z'][sel]).to(D.dev), torch.from_numpy(w[sel]).to(D.dev)
                 loss = corr_loss(p.float(), yb, wb)
                 if args.pool_w > 0:         # ordering inside the model's own top pool (where the long-only optimiser picks)
@@ -332,7 +383,7 @@ def run(D, blk, seed, args):
                     with torch.no_grad():
                         for v, e in zip(ps, eps): v.add_(e)
                     opt.zero_grad(set_to_none=True)
-                    with torch.autocast(**ac): p2 = model(d, it, ind)
+                    with torch.autocast(**ac): p2 = model(d, it, ind, xf)
                     corr_loss(p2.float(), yb, wb).backward()
                     with torch.no_grad():
                         for v, e in zip(ps, eps): v.sub_(e)
@@ -357,15 +408,16 @@ def run(D, blk, seed, args):
     return np.concatenate(preds), meta, info
 
 
-def unpack_flow(data, parts='/content/up/flow.tgz.part'):
+def unpack_flow(data, parts='/content/up/flow.tgz.part', name='flow.npy', done='FLOW_DONE'):
     import subprocess, os
-    d = Path(data); lock = Path(str(d) + '.flowlock')
-    while not (d / 'flow.npy').exists():
-        if not Path('/content/up/FLOW_DONE').exists(): time.sleep(30); continue
+    d = Path(data); lock = Path(f'{d}.{name}.lock')      # one lock per file: flow.npy, flow_x.npy and lob.npy unpack independently
+    while not (d / name).exists():
+        if not Path(f'/content/up/{done}').exists(): time.sleep(30); continue
         try: lock.mkdir()
         except FileExistsError: time.sleep(20); continue
-        subprocess.run(f'mkdir -p /content/_flow_tmp && cat {parts}* | tar -xzf - -C /content/_flow_tmp', shell=True, check=True)
-        os.replace('/content/_flow_tmp/flow.npy', d / 'flow.npy'); log('flow unpacked')
+        tmp = f'/content/_unpack_{name}'
+        subprocess.run(f'mkdir -p {tmp} && cat {parts}* | tar -xzf - -C {tmp}', shell=True, check=True)
+        os.replace(f'{tmp}/{name}', d / name); log(name, 'unpacked')
 
 
 def unpack_dir(data, parts):
@@ -402,7 +454,9 @@ def main():
     ap.add_argument('--unpack', default='', help='tgz part prefix to extract into dirname(--data) on first use')
     ap.add_argument('--xs', type=int, default=0, help='cross-sectional attention layers over the stocks of a day (prediction uses the whole day)')
     ap.add_argument('--monthly', type=int, default=0, help='refit every month inside each block (outputs M<yyyymm>_pred.npz)')
-    ap.add_argument('--flow', type=int, default=0, help='add the 15s order-flow channels (flow.npy, 2020+)')
+    ap.add_argument('--flow', type=int, default=0, help='add the 15s order-flow channels (1 = flow.npy, 2 = also flow_x.npy; 2020+)')
+    ap.add_argument('--lob', type=int, default=0, help='add the 5-level order-book channels (lob.npy from build_lob.py, 2024+)')
+    ap.add_argument('--intra_demean', type=int, default=0, help='subtract the tradable universe\'s mean of each 5-min bar from the intraday price channels')
     ap.add_argument('--intra_center', type=int, default=0, help='remove the day offset from intraday price channels: 1 = vs last close, 2 = vs mean close')
     ap.add_argument('--half_life', type=float, default=0, help='recency-weighted day sampling, half-life in trading days (0 = uniform)')
     ap.add_argument('--mkt', type=int, default=0, help='market-state features (market.npy): 1 = extra daily inputs, 2 = gate on the stock features')
@@ -415,25 +469,56 @@ def main():
     ap.add_argument('--sam', type=float, default=0, help='sharpness-aware minimisation radius rho (0 = plain AdamW)')
     ap.add_argument('--pretrain', type=int, default=0, help='epochs of next-day-bar self-supervised pretraining before the IC loss (GRU, no intraday)')
     ap.add_argument('--weekly', type=int, default=0, help='long-horizon branch over this many 5-day bars (52 = one year; 0 = off)')
-    ap.add_argument('--demean', type=int, default=0, help='subtract the day\'s tradable-universe mean from the daily price channels')
+    ap.add_argument('--demean', type=int, default=0, help='subtract the day\'s tradable-universe mean (1) or SW-1 industry mean (2) from the daily price channels')
     ap.add_argument('--vol_label', type=int, default=0, help='risk-adjusted label: divide returns by the std of the last N daily returns (0 = off)')
     ap.add_argument('--extra', type=int, default=0, help='append the extra per-stock daily inputs (extra.npy: money flow, margin, reports, valuation)')
+    ap.add_argument('--xdrop', type=float, default=0, help='training-time dropout on the extra inputs, per sample and input')
+    ap.add_argument('--extra_file', default='extra.npy', help='file name of the extra inputs inside --data (e.g. a hybrid factor pack)')
+    ap.add_argument('--extra_keep', default='', help='text file of extra input names to keep (one per line; names from <pack>_names.json)')
+    ap.add_argument('--xmode', type=int, default=0, help='extra inputs: 0 = appended to every day of the daily sequence, 1 = day t only, separate MLP branch added to the sequence state')
+    ap.add_argument('--xh', type=int, default=128, help='hidden width of the --xmode 1 factor branch')
+    ap.add_argument('--xlr', type=float, default=1.0, help='learning-rate multiplier of the --xmode 1 factor branch (< 1: the bar path learns first)')
+    ap.add_argument('--extra_cpu', type=int, default=0, help='keep the extra inputs in host memory (gathered per batch; cheap with --xmode 1)')
+    ap.add_argument('--claim', type=int, default=0, help='helper next to a running job with the same --name: claim this --blocks list up front '
+                    '(empty <block>_pred.npz placeholders, which the other process skips) and train only those blocks')
     a = ap.parse_args()
     out = Path(a.out) / a.name; out.mkdir(parents=True, exist_ok=True)
-    (out / 'args.json').write_text(json.dumps(vars(a), indent=1))
+    (out / ('args_claim.json' if a.claim else 'args.json')).write_text(json.dumps(vars(a), indent=1))
+    mine = set()
+    if a.claim:
+        for b in a.blocks.split(','):
+            dst = out / f'{b}_pred.npz'
+            if not dst.exists(): dst.touch(); mine.add(b)
+        log('claimed', sorted(mine))
     if a.unpack: unpack_dir(a.data, a.unpack)
     if a.flow: unpack_flow(a.data)
-    D = Data(a.data, a.label, a.neutral, torch.device(a.device), a.lookback, a.days_intra, bool(a.flow), not a.no_intra, bool(a.mkt), bool(a.extra))
-    D.train_start = a.train_start; D.train_pool = a.train_pool; D.vol_label = a.vol_label
+    if a.flow >= 2: unpack_flow(a.data, '/content/up/flowx.tgz.part', 'flow_x.npy', 'FLOWX_DONE')
+    if a.lob: unpack_flow(a.data, '/content/up/lob.tgz.part', 'lob.npy', 'LOB_DONE')
+    D = Data(a.data, a.label, a.neutral, torch.device(a.device), a.lookback, a.days_intra, a.flow, not a.no_intra, bool(a.mkt), (a.extra_file if a.extra else False), a.extra_keep, bool(a.extra_cpu))
+    D.xmode = a.xmode; D.train_start = a.train_start; D.train_pool = a.train_pool; D.vol_label = a.vol_label
+    if a.lob: D.lob = torch.from_numpy(np.load(Path(a.data) / 'lob.npy', mmap_mode='r')[:]).to(D.dev)
     if a.weekly: D.LX = max(a.lookback, 5 * a.weekly)
+    if a.intra_demean:      # per day and bar: mean over tradable stocks that have bars that day
+        D.mi = torch.zeros(D.T, 48, 4, device=D.dev)
+        for t in range(D.T):
+            x = D.intra[t].float(); w = (torch.from_numpy(D.univ[t]).to(D.dev) & (x[..., 4].sum(-1) > 0)).float()
+            if w.sum() > 0: D.mi[t] = (x[..., :4] * w[:, None, None]).sum(0) / w.sum()
     if a.demean:
         u = torch.from_numpy(D.univ).to(D.dev).unsqueeze(-1).float()                          # [T,N,1]
         D.mm = (D.daily[..., :4].float() * u).sum(1) / u.sum(1).clamp(min=1)                  # [T,4]
+        if a.demean == 2:     # industry mean of the same day (tradable members only); no industry / empty industry -> market mean
+            g = torch.from_numpy(D.ind.astype(np.int64)).to(D.dev).clamp(min=-1) + 1        # [T,N], 0 = no industry
+            K = int(g.max()) + 1
+            s = torch.zeros(D.T, K, 4, device=D.dev).scatter_add_(1, g.unsqueeze(-1).expand(-1, -1, 4), D.daily[..., :4].float() * u)
+            c = torch.zeros(D.T, K, 1, device=D.dev).scatter_add_(1, g.unsqueeze(-1), u)
+            im = torch.where(c > 0, s / c.clamp(min=1), D.mm.unsqueeze(1)); im[:, 0] = D.mm
+            D.im = torch.gather(im, 1, g.unsqueeze(-1).expand(-1, -1, 4)).half(); del s, c, im, g
     blocks = [b for b in BLOCKS if b[0] in a.blocks.split(',')]
     if a.monthly: blocks = [m for b in blocks for m in month_blocks(b[0])]
     for blk in blocks:
         dst = out / f'{blk[0]}_pred.npz'
-        if dst.exists(): log('skip', dst); continue
+        if dst.exists() and blk[0] not in mine: log('skip', dst); continue
+        if a.claim and blk[0] not in mine: continue
         P, infos = [], []
         for s in [int(x) for x in a.seeds.split(',')]:
             p, meta, info = run(D, blk, s, a)

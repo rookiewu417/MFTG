@@ -4,9 +4,9 @@
 # supervisor (logs in build/keeper/). Then upload data (mftg/upload_*.sh) and queue jobs (colab/submit_jobs.sh).
 SES=$1; GPU=$2
 [ -n "$SES" ] && [ -n "$GPU" ] || { echo "usage: [ACCT=..] colab/start.sh SES GPU"; exit 1; }
-K=/home/ivenwu/projects/MFTG/build/keeper; mkdir -p $K
+MFTG_ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); K=$MFTG_ROOT/build/keeper; mkdir -p $K
 echo "${ACCT:-main}" > $K/account_$SES
-export SES; . /home/ivenwu/projects/MFTG/colab/env.sh
+export SES; . "$(dirname "$(readlink -f "$0")")/env.sh"
 echo "session $SES on account $ACCT, gpu $GPU"
 colab new -s $SES --gpu $GPU || exit 1
 cd $MFTG_ROOT

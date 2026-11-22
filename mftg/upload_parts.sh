@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: SES=<session> mftg/upload_parts.sh "<local part glob>" <DONE marker name>
-cd /home/ivenwu/projects/MFTG
-. /home/ivenwu/projects/MFTG/colab/env.sh; S=$SCRATCH
+. "$(dirname "$(readlink -f "$0")")/../colab/env.sh"; S=$SCRATCH
+cd $MFTG_ROOT
 colab upload -s $SES mftg/train_mftg.py /content/code/train_mftg.py 2>&1 | grep -i fail
 for p in $1; do
   for try in 1 2 3 4 5 6; do
