@@ -1,6 +1,6 @@
-"""End-to-end track training on Colab: raw 5-min bars + raw daily bars -> score. No factor formulas, no mach.
+"""End-to-end track training (Colab / ModelScope GPU): raw 5-min bars + raw daily bars -> score. No factor formulas.
 
-Data (from mftg/build_mftg.py + base panels) under --data:
+Data (built from the mach store by shared/build_base.py, mftg/build_mftg.py, mftg/build_intra15s.py; packed by mftg/pack.sh) under --data:
   axes.npz, intra.npy [T,N,48,5] fp16, daily.npy [T,N,10] fp16, univ.npy, y10.npy, y5.npy, industry.npy, log_circ_mv.npy
   (--extra: extra.npy [T,N,K] fp16 from build_extra.py, appended to the daily inputs; --extra_file / --extra_keep pick a pack
    and a column subset, e.g. the hybrid mach factor pack; --xmode 1 feeds day t's extra inputs to a separate MLP branch
@@ -36,7 +36,7 @@ BLOCKS = [  # name, test_start, test_end, val_start, val_label_end, train_label_
     ('2023H2', 20230701, 20231231, 20220701, 20230630, 20220630),
     ('2024H1', 20240101, 20240630, 20230101, 20231231, 20221231),
     ('2026H2', 20260701, 20260731, 20250701, 20260630, 20250630),
-    ('2026H2X', 20260701, 20260910, 20250701, 20260630, 20250630),   # same fit as 2026H2, test extended to the end of the data
+    ('2026H2X', 20260701, 20261125, 20250701, 20260630, 20250630),   # same fit as 2026H2, test extended to the end of the data (CAL_END)
 ]
 
 
@@ -328,12 +328,15 @@ def run(D, blk, seed, args):
             with torch.autocast(**ac): out.append(model(d, it, ind, D.xf).float().cpu().numpy())
         return np.concatenate(out)
 
-    def fit(days, epochs, val_days=None):
-        model = MFTG(args.d, args.hidden, args.layers, not args.no_intra, cin={0: 5, 1: 8}.get(args.flow, 11) + 5 * bool(args.lob), xs=args.xs,
+    def build():
+        return MFTG(args.d, args.hidden, args.layers, not args.no_intra, cin={0: 5, 1: 8}.get(args.flow, 11) + 5 * bool(args.lob), xs=args.xs,
                     n_ind=int(D.ind.max()) + 1, center=args.intra_center, mkt=args.mkt,
                     nmk=D.mkt.shape[1] if D.mkt is not None else 10, head=args.head, rnn=args.rnn, nx=D.nx,
                     patch=args.patch, graph=args.graph, lookback=args.lookback, ssl=args.pretrain > 0, weekly=args.weekly,
                     xmode=args.xmode, xh=args.xh).to(D.dev)
+
+    def fit(days, epochs, val_days=None):
+        model = build()
         model.no_daily = bool(args.no_daily)
         xp = list(model.xb.parameters()) if model.xb is not None else []        # factor branch: own learning rate (--xlr x lr)
         rest = [p for p in model.parameters() if all(p is not q for q in xp)]
@@ -399,9 +402,18 @@ def run(D, blk, seed, args):
         if best_state is not None: model.load_state_dict(best_state)
         return model, best, best_ep, hist
 
-    model, vic, bep, hist = fit(tr, args.epochs, va)
-    info = {'val_ic': vic, 'best_epoch': bep, 'hist': hist, 'n_train_days': len(tr)}
-    if args.refit: model, _, _, _ = fit(tv, max(1, int(round(bep * 1.1))))
+    ckpt = Path(args.load_model or Path(args.out) / args.name) / f'{blk[0]}_s{seed}.pt'
+    if args.load_model:     # predict only, with the weights a --save_model run left for this block and seed
+        saved = torch.load(ckpt, map_location=D.dev, weights_only=False)
+        model = build(); model.no_daily = bool(args.no_daily); model.load_state_dict(saved['state'])
+        info = {**saved['info'], 'loaded_from': str(ckpt)}
+    else:
+        model, vic, bep, hist = fit(tr, args.epochs, va)
+        info = {'val_ic': vic, 'best_epoch': bep, 'hist': hist, 'n_train_days': len(tr)}
+        if args.refit: model, _, _, _ = fit(tv, max(1, int(round(bep * 1.1))))
+        if args.save_model:   # the model that made the test predictions (after the refit)
+            torch.save({'state': model.state_dict(), 'args': vars(args), 'block': blk[0], 'seed': seed,
+                        'info': {k: v for k, v in info.items() if k != 'hist'}}, ckpt)
     preds, meta = [], []
     for t in test:
         q = D.day(t, need_label=False); preds.append(predict(model, t, q['idx'])); meta.append((t, q['idx']))
@@ -479,6 +491,9 @@ def main():
     ap.add_argument('--xh', type=int, default=128, help='hidden width of the --xmode 1 factor branch')
     ap.add_argument('--xlr', type=float, default=1.0, help='learning-rate multiplier of the --xmode 1 factor branch (< 1: the bar path learns first)')
     ap.add_argument('--extra_cpu', type=int, default=0, help='keep the extra inputs in host memory (gathered per batch; cheap with --xmode 1)')
+    ap.add_argument('--save_model', type=int, default=0, help='save the final model of every block and seed as <out>/<name>/<block>_s<seed>.pt')
+    ap.add_argument('--load_model', default='', help='directory of a --save_model run: skip training, predict the test window with its weights '
+                    '(same model options and data layout; the test window may reach further than when it was trained)')
     ap.add_argument('--claim', type=int, default=0, help='helper next to a running job with the same --name: claim this --blocks list up front '
                     '(empty <block>_pred.npz placeholders, which the other process skips) and train only those blocks')
     a = ap.parse_args()

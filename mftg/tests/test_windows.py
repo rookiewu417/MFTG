@@ -10,7 +10,7 @@ ALL = BLOCKS + [m for n in HALF_YEARS for m in month_blocks(n)]
 
 class FakeData:                     # just the fields Data.split reads
     def __init__(self, train_start=0, H=11):
-        dates = pd.bdate_range('2018-07-02', '2026-09-10')
+        dates = pd.bdate_range('2018-07-02', '2026-11-25')
         self.dint = dates.strftime('%Y%m%d').astype(int).to_numpy(); self.T = len(dates)
         self.lend = np.array([self.dint[t + H] if t + H < self.T else 99999999 for t in range(self.T)])
         self.L, self.LX, self.Di, self.train_start = 60, 60, 10, train_start

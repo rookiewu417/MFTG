@@ -1,10 +1,13 @@
-"""End-to-end track inputs (raw market data only, no factor formulas).
+"""End-to-end track inputs (raw market data only, no factor formulas) on the MFTG axes.
 
-build/mftg/intra.npy  [T, N, 48, 5] fp16  per 5-min bar: ln(open/pc), ln(high/pc), ln(low/pc), ln(close/pc), vol share of day
+<OUT>/mftg/daily.npy  [T, N, 10] fp16     ln(o/pc), ln(h/pc), ln(l/pc), ln(c/pc), z(ln amount), z(ln turnover_f), z(ln circ_mv),
+                                          close at up limit, close at down limit, traded      (mach daily panels + base/)
+<OUT>/mftg/intra.npy  [T, N, 48, 5] fp16  per 5-min bar: ln(open/pc), ln(high/pc), ln(low/pc), ln(close/pc), vol share of day
                                           (pc = previous close; missing bars carry the last close, vol share 0; no data = 0)
-build/mftg/daily.npy  [T, N, 10] fp16     ln(o/pc), ln(h/pc), ln(l/pc), ln(c/pc), z(ln amount), z(ln turnover_f), z(ln circ_mv),
-                                          close at up limit, close at down limit, traded
-Axes = build/shared/axes.npz (same panel the Weave project uses), so labels / universe / windows are shared.
+                                          This script fills the rows before INTRA15S_START from the lake's 1-minute bars (mach's 15s
+                                          store starts on that day); mftg/build_intra15s.py fills the rest from mach.
+Axes = <OUT>/shared/axes.npz (shared/build_base.py), so labels / universe / windows are shared.
+usage: build_mftg.py [--daily_only]
 """
 import sys
 import multiprocessing as mp
@@ -12,55 +15,43 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared'))
-from common import OUT, LAKE, con, load_axes, to_panel, SHARED
+from common import OUT, LAKE, INTRA15S_START, con, load_axes, SHARED
+import machio
 
-E = OUT / 'mftg'; E.mkdir(exist_ok=True)
+E = OUT / 'mftg'
 B = SHARED / 'base'
-dates, codes = load_axes(); T, N = len(dates), len(codes)
-HM = [f'{h:02d}:{m:02d}' for h, m in [(9, 35 + 5 * i) if 35 + 5 * i < 60 else (10, 35 + 5 * i - 60) for i in range(5)]]
 HM = pd.date_range('2000-01-01 09:35', '2000-01-01 11:30', freq='5min').strftime('%H:%M').tolist() + \
      pd.date_range('2000-01-01 13:05', '2000-01-01 15:00', freq='5min').strftime('%H:%M').tolist()
 assert len(HM) == 48
 BAR = {h: i for i, h in enumerate(HM)}
 
 
-def daily_raw():
-    df = con().sql(f"""select trade_date, ts_code, open, high, low, close, pre_close, vol from read_parquet('{LAKE}/daily/price/*/*.parquet', hive_partitioning=false)
-                       where trade_date >= '{dates[0].date()}' and trade_date <= '{dates[-1].date()}'""").df()
-    return to_panel(df, dates, codes, ['open', 'high', 'low', 'close', 'pre_close', 'vol'], dtype=np.float64)
-
-
 def month_job(args):
+    """One month of the lake's 1-minute bars (minute-end labels; 09:30 = opening auction, 15:00 = closing auction) -> 5-min bars,
+    end-labelled: 09:35 takes 09:30..09:35, 13:05 takes 13:00..13:05, 15:00 takes 14:56..15:00; rows after 15:00 are dropped."""
     path, = args
-    df = con().sql(f"select ts_code, trade_time, open, high, low, close, vol from read_parquet('{path}')").df()
+    df = con().sql(f"""
+        with m as (select ts_code, trade_time t, "open", high, low, "close", vol, date_trunc('day', trade_time) d
+                   from read_parquet('{path}') where trade_time < '{INTRA15S_START}'),
+        b as (select *, case when t <= d + interval 9 hour + interval 35 minute then d + interval 9 hour + interval 35 minute
+                             when t > d + interval 11 hour + interval 30 minute and t <= d + interval 13 hour + interval 5 minute
+                                  then d + interval 13 hour + interval 5 minute
+                             else time_bucket(interval 5 minute, t - interval 1 second) + interval 5 minute end as bar
+              from m where t <= d + interval 15 hour)
+        select ts_code, bar as trade_time, arg_min(open, t) as "open", max(high) as high, min(low) as low, arg_max("close", t) as "close", sum(vol) as vol
+        from b group by 1, 2""").df()
     return path, write_bars(df)
-
-
-def bars_from_15s(day):
-    """5-min bars rebuilt from the 15s snapshot bars (start-labelled; 09:25 auction -> first bar, 11:30:00 -> 11:30 bar,
-    15:00 closing auction -> last bar). Matches bars_5min with corr > 0.999 on prices and volume shares."""
-    f = con().sql(f"select ts_code, trade_time, open, high, low, close, vol from read_parquet('{LAKE}/flow_bars/15s/date={day}/*.parquet')").df()
-    if f.empty: return f
-    D = pd.Timestamp(day); t = f.trade_time
-    bar = t.dt.floor('5min') + pd.Timedelta('5min')
-    bar = bar.where(t != D + pd.Timedelta('11h30min'), D + pd.Timedelta('11h30min'))
-    bar = bar.where(bar > D + pd.Timedelta('9h35min'), D + pd.Timedelta('9h35min'))
-    bar = bar.where(~((bar > D + pd.Timedelta('11h30min')) & (bar <= D + pd.Timedelta('13h05min'))), D + pd.Timedelta('13h05min'))
-    bar = bar.where(bar <= D + pd.Timedelta('15h'), D + pd.Timedelta('15h'))
-    f['trade_time'] = bar
-    f = f.sort_values(['ts_code', 'trade_time'], kind='stable')
-    return f.groupby(['ts_code', 'trade_time']).agg(open=('open', 'first'), high=('high', 'max'), low=('low', 'min'),
-                                                     close=('close', 'last'), vol=('vol', 'sum')).reset_index()
 
 
 def write_bars(df):
     if df.empty: return 0
     d = pd.to_datetime(df.trade_time.dt.date)
-    ti = pd.Index(dates).get_indexer(d); ji = pd.Index(codes).get_indexer(df.ts_code)
+    ti = pd.Index(DATES).get_indexer(d); ji = pd.Index(CODES).get_indexer(df.ts_code)
     bi = df.trade_time.dt.strftime('%H:%M').map(BAR).fillna(-1).astype(int).to_numpy()
     ok = (ti >= 0) & (ji >= 0) & (bi >= 0)
     df, ti, ji, bi = df[ok], ti[ok], ji[ok], bi[ok]
     if not len(df): return 0
+    N = len(CODES)
     pc = PC[ti, ji]
     keys = np.unique(ti * N + ji); kpos = np.searchsorted(keys, ti * N + ji)
     X = np.full((len(keys), 48, 5), np.nan, np.float64)
@@ -84,29 +75,29 @@ def write_bars(df):
     return len(keys)
 
 
-def init(pc):
-    global PC; PC = pc
+def init(dates, codes, pc):
+    global DATES, CODES, PC; DATES, CODES, PC = dates, codes, pc
 
 
 if __name__ == '__main__':
-    raw = daily_raw()
+    dates, codes = load_axes(); T, N = len(dates), len(codes)
+    E.mkdir(parents=True, exist_ok=True)
+    S = machio.Slicer(dates.strftime('%Y%m%d').astype(int).to_numpy(), list(codes))
+    raw = {k: S.take(k).astype(np.float64) for k in ['open', 'high', 'low', 'close', 'pre_close']}
     pc = raw['pre_close']
-    if '--daily_only' not in sys.argv and (not (E / 'intra.npy').exists() or '--force' in sys.argv):
-        np.lib.format.open_memmap(E / 'intra.npy', mode='w+', dtype=np.float16, shape=(T, N, 48, 5))
-        lo, hi = dates[0], dates[-1]
-        files = sorted(p for p in (LAKE / 'minute' / 'bars_5min').glob('year=*/month=*/data.parquet')
-                       if pd.Timestamp(int(p.parts[-3][5:]), int(p.parts[-2][6:]), 1) >= lo.replace(day=1) and pd.Timestamp(int(p.parts[-3][5:]), int(p.parts[-2][6:]), 1) <= hi)
-        print('months', len(files), flush=True)
-        with mp.get_context('fork').Pool(6, initializer=init, initargs=(pc,)) as pool:
+    if '--daily_only' not in sys.argv:
+        p = E / 'intra.npy'
+        if p.exists() and np.load(p, mmap_mode='r').shape != (T, N, 48, 5): p.unlink()     # axes changed: start over
+        if not p.exists(): np.lib.format.open_memmap(p, mode='w+', dtype=np.float16, shape=(T, N, 48, 5)).flush()
+        early = np.flatnonzero(dates < pd.Timestamp(INTRA15S_START))
+        mm = np.load(p, mmap_mode='r+'); mm[early] = 0; mm.flush(); del mm
+        lo, hi = dates[0], dates[early[-1]]
+        files = sorted(f for f in (LAKE / 'minute' / 'raw_1min').glob('year=*/month=*/data.parquet')
+                       if lo.replace(day=1) <= pd.Timestamp(int(f.parts[-3][5:]), int(f.parts[-2][6:]), 1) <= hi)
+        print('lake 1-min months', len(files), f'(rows before {INTRA15S_START})', flush=True)
+        with mp.get_context('fork').Pool(6, initializer=init, initargs=(dates, codes, pc)) as pool:
             for path, n in pool.imap_unordered(month_job, [(str(f),) for f in files]):
                 print(Path(path).parts[-3:-1], n, flush=True)
-    if '--fill15s' in sys.argv:          # days missing from bars_5min: rebuild their bars from the 15s snapshot bars
-        init(pc)
-        it = np.load(E / 'intra.npy', mmap_mode='r')
-        todo = [t for t in range(T) if dates[t] >= pd.Timestamp('2020-01-01') and not np.abs(it[t, :, :, 4]).sum() > 0
-                and (LAKE / 'flow_bars' / '15s' / f'date={dates[t].date()}').exists()]
-        del it
-        for t in todo: print('15s ->', dates[t].date(), write_bars(bars_from_15s(str(dates[t].date()))), flush=True)
     # ---- daily raw panel
     traded = np.load(B / 'traded.npy')
     with np.errstate(all='ignore'):
@@ -121,7 +112,4 @@ if __name__ == '__main__':
     D[~traded] = 0.0
     D = np.nan_to_num(D).astype(np.float16)
     np.save(E / 'daily.npy', D)
-    if '--daily_only' in sys.argv: print('daily', D.shape); sys.exit()
-    it = np.load(E / 'intra.npy', mmap_mode='r')
-    cov = [(traded[t].sum(), (np.abs(it[t, :, :, 4]).sum(-1) > 0).sum()) for t in range(0, T, 100)]
-    print('daily', D.shape, 'coverage (traded, has intraday) every 100 days:', cov)
+    print('daily', D.shape, flush=True)

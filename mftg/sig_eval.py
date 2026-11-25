@@ -24,9 +24,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared'))
-from common import OUT, load_axes, SHARED
+from common import OUT, RUNS, load_axes, SHARED
 
-RUNS = OUT.parent / 'runs' / 'mftg'
 B = SHARED / 'base'
 IS_BLOCKS = ['2022H2', '2023H1', '2023H2', '2024H1', '2024H2', '2025H1', '2025H2', '2026H1']
 OOS = '2026H2X'

@@ -10,7 +10,7 @@ import argparse, glob, json
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from common import OUT, load_axes, SHARED
+from common import ROOT, load_axes, SHARED
 
 BLOCKS = ['2024H2', '2025H1', '2025H2', '2026H1']
 B = SHARED / 'base'
@@ -97,7 +97,7 @@ def main():
     ap.add_argument('runs', nargs='*', help='run dirs (each with <model>/<block>_pred.npz)')
     ap.add_argument('--baseline', default='/home/ivenwu/projects/MFTG/baseline_preds/formal_ensembles')
     ap.add_argument('--universe', default='all', choices=['all', 'csi300', 'csi500', 'csi1000', 'csi800_1000'])
-    ap.add_argument('--out', default=str(OUT.parent / 'results'))
+    ap.add_argument('--out', default=str(ROOT / 'results'))
     ap.add_argument('--ens', action='append', default=[], help='name=runA/xgb+runA/fusion (paths relative to runs/)')
     a = ap.parse_args()
     sub = {'all': None, 'csi300': lambda t, j: (idxm[t, j] & 1) > 0, 'csi500': lambda t, j: (idxm[t, j] & 2) > 0,
@@ -111,7 +111,7 @@ def main():
             if files: cands[f'{Path(run).name}/{mdir.name}'] = files
     for spec in a.ens:
         name, parts = spec.split('=')
-        files = {b: [str(OUT.parent / 'runs' / p / f'{b}_pred.npz') for p in parts.split('+')] for b in BLOCKS}
+        files = {b: [str(ROOT / 'runs' / p / f'{b}_pred.npz') for p in parts.split('+')] for b in BLOCKS}
         cands[f'ens/{name}'] = {b: fs for b, fs in files.items() if all(Path(f).exists() for f in fs)}
     res = []; daily = {}
     for name, files in cands.items():

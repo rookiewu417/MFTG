@@ -17,11 +17,13 @@ pytest = ">=8"
 python-blosc2 = ">=4.14.1,<5"
 
 [tasks]
-# end-to-end line
+# end-to-end line: arrays from the mach store (and the lake for index weights and 1-min bars before 2020) -> build/mach
 build-base = "python shared/build_base.py"
 build-mftg = "python mftg/build_mftg.py"
-build-flow = "python mftg/build_flow.py"
+build-intra15s = "pixi run --manifest-path ../mach/pixi.toml python mftg/build_intra15s.py"   # needs mach's compiled core
 build-styles = "python mftg/build_styles.py"
+pack = "bash mftg/pack.sh"
+build-e2e = "python shared/build_base.py && python mftg/build_mftg.py && pixi run build-intra15s && python mftg/build_styles.py && bash mftg/pack.sh"
 build-extra = "python mftg/build_extra.py"
 extra-ic = "python mftg/extra_ic.py"
 evaluate = "python shared/evaluate.py"

@@ -11,9 +11,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared'))
-from common import OUT, load_axes, SHARED
+from common import RUNS, load_axes, SHARED
 
-RUNS = OUT.parent / 'runs' / 'mftg'
 BLOCKS = ['2022H2', '2023H1', '2023H2', '2024H1', '2024H2', '2025H1', '2025H2', '2026H1', '2026H2', '2026H2X']
 NEU4 = 'Daily-Neu,Daily-Neu-H256,Daily-Neu-CSI800,Full-Neu'
 

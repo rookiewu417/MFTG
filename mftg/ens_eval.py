@@ -9,9 +9,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared'))
-from common import OUT, load_axes, SHARED
+from common import RUNS, load_axes, SHARED
 
-RUNS = OUT.parent / 'runs' / 'mftg'
 BLOCKS = ['2022H2', '2023H1', '2023H2', '2024H1', '2024H2', '2025H1', '2025H2', '2026H1']
 dates, codes = load_axes(); dint = dates.strftime('%Y%m%d').astype(int).to_numpy(); tpos = {d: i for i, d in enumerate(dint)}
 univ = np.load(SHARED / 'base' / 'univ.npy'); Y = np.load(SHARED / 'base' / 'y10.npy'); H = 10   # label and horizon (--label)

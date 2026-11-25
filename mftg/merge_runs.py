@@ -9,9 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared'))
-from common import OUT
-
-RUNS = OUT.parent / 'runs' / 'mftg'
+from common import RUNS
 
 
 def load(run, b):

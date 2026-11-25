@@ -89,6 +89,22 @@ def test_tiny_run_with_new_options(tmp_path, opts):
         got = a[k[2:]]; assert (float(got) == float(v)) if isinstance(got, (int, float)) else got == v
 
 
+def test_saved_model_reproduces_the_predictions(tmp_path):
+    data = tmp_path / 'e2e'; _synthetic(data)
+    base = [sys.executable, str(Path(train_mftg.__file__)), '--data', str(data), '--out', str(tmp_path / 'out'), '--blocks', '2024H2',
+            '--seeds', '7,11', '--neutral', '1', '--refit', '1', '--epochs', '2', '--patience', '1', '--lookback', '20', '--days_intra', '3',
+            '--d', '8', '--hidden', '8', '--layers', '1', '--stride', '10', '--device', 'cpu', '--amp', '0', '--flow', '1', '--vol_label', '20']
+    r = subprocess.run(base + ['--name', 'fit', '--save_model', '1'], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert (tmp_path / 'out' / 'fit' / '2024H2_s7.pt').exists() and (tmp_path / 'out' / 'fit' / '2024H2_s11.pt').exists()
+    r = subprocess.run(base + ['--name', 'again', '--load_model', str(tmp_path / 'out' / 'fit')], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    a, b = np.load(tmp_path / 'out' / 'fit' / '2024H2_pred.npz'), np.load(tmp_path / 'out' / 'again' / '2024H2_pred.npz')
+    assert np.array_equal(a['stock'], b['stock']) and np.allclose(a['seed_preds'], b['seed_preds'], atol=1e-6)
+    log = json.loads((tmp_path / 'out' / 'again' / '2024H2_log.json').read_text())
+    assert all('loaded_from' in x and 'best_epoch' in x for x in log)
+
+
 def test_market_gate_starts_open():
     torch.manual_seed(0)
     m = MFTG(d=8, h=8, layers=1, intra=False, mkt=2, nmk=10).eval()
