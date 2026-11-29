@@ -1,0 +1,30 @@
+[      1s] data on gpu (2039, 5470, 48, 5) (2039, 5470, 10) 0s
+[    128s] 2024H2 seed 101 val_ic 0.098 best_epoch 5
+[    232s] 2024H2 seed 202 val_ic 0.0743 best_epoch 5
+[    396s] 2024H2 seed 303 val_ic 0.0972 best_epoch 3
+[    397s] ==> C800_s2_lag2 2024H2 test rankIC 0.1279 ICIR 0.833
+[    573s] 2025H1 seed 101 val_ic 0.1009 best_epoch 5
+[    726s] 2025H1 seed 202 val_ic 0.1038 best_epoch 3
+[    881s] 2025H1 seed 303 val_ic 0.1018 best_epoch 3
+[    882s] ==> C800_s2_lag2 2025H1 test rankIC 0.1368 ICIR 0.782
+[   1051s] 2025H2 seed 101 val_ic 0.1034 best_epoch 6
+[   1221s] 2025H2 seed 202 val_ic 0.093 best_epoch 10
+[   1382s] 2025H2 seed 303 val_ic 0.0982 best_epoch 6
+[   1382s] ==> C800_s2_lag2 2025H2 test rankIC 0.0756 ICIR 0.635
+[   1520s] 2026H1 seed 101 val_ic 0.0986 best_epoch 5
+[   1669s] 2026H1 seed 202 val_ic 0.1025 best_epoch 9
+[   1833s] 2026H1 seed 303 val_ic 0.0845 best_epoch 10
+[   1834s] ==> C800_s2_lag2 2026H1 test rankIC 0.0582 ICIR 0.498
+[   1986s] 2023H2 seed 101 val_ic 0.0498 best_epoch 3
+[   2131s] 2023H2 seed 202 val_ic 0.0483 best_epoch 2
+[   2276s] 2023H2 seed 303 val_ic 0.0569 best_epoch 3
+[   2276s] ==> C800_s2_lag2 2023H2 test rankIC 0.122 ICIR 0.834
+[   2431s] 2024H1 seed 101 val_ic 0.0826 best_epoch 8
+[   2585s] 2024H1 seed 202 val_ic 0.0811 best_epoch 6
+[   2752s] 2024H1 seed 303 val_ic 0.0363 best_epoch 1
+[   2753s] ==> C800_s2_lag2 2024H1 test rankIC 0.0832 ICIR 0.458
+[   2884s] 2026H2X seed 101 val_ic 0.0832 best_epoch 3
+[   3008s] 2026H2X seed 202 val_ic 0.1006 best_epoch 4
+[   3147s] 2026H2X seed 303 val_ic 0.0771 best_epoch 9
+[   3148s] ==> C800_s2_lag2 2026H2X test rankIC 0.1805 ICIR 0.636
+[   3148s] all done

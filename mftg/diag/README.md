@@ -1,0 +1,17 @@
+# 多头端诊断脚本（2026-11-29）
+
+一次性的分析脚本，对象是 mach 重训的预测（`runs/mftg/mach`、`runs/mftg/_merge/mach`），输出写在 `runs/mftg/_sig_eval/mach_main/`。都从仓库根目录用 `pixi run python -W ignore mftg/diag/<脚本>` 运行。
+
+| 脚本 | 做什么 | 输出 |
+|---|---|---|
+| `oos_weeks.py` | 样本外逐周的 IC / 中性化 IC / 头部 IC，按 09-10 前后分两段 | `oos_weekly.csv` |
+| `head_diag.py` | 每周每个集成 / 成员：打分拆成风格部分和残差，各自的头部 IC、最高和最低一组的超额、最高一组的风格暴露、当周各风格的 IC | `head_weekly.csv.gz` |
+| `head_tab.py`、`head_tab2.py` | 上表按时段、按半年、按成员汇总 | 打印 |
+| `xfit_tab.py` | 用更早窗口保存的模型预测 2026H2X（预测文件在 `runs/mftg/_xfit/`，由 `train_mftg.py --load_model … --device cpu --amp 0` 生成），同样的指标 | `xfit_weekly.csv` |
+| `ep_expo.py` | 每个种子的早停 epoch 与最高一组风格暴露的关系 | `seed_expo.csv` |
+| `stale_eval.py` | 旧模型对照：每个样本内窗口用上一个、上两个窗口的模型再预测（`runs/mftg/_xfit/<成员>_lag1|2`），与本窗口模型及几代平均比较 | `stale_weekly.csv.gz`、`stale_eval.stdout.log` |
+| `val_style.py` | 每个窗口验证年里各风格的收益，与成员选到的 epoch 的关系；2026H2X 的验证曲线 | 打印 |
+| `epoch_check.py` | 每个种子的训练长度与 IC、去风格 IC、头部 IC 的关系（样本内）；2025H2 重训模型在 2026H2X 验证年上的几种早停指标 | `epoch_check_is.csv`、`epoch_check_val26.csv` |
+
+`runs/mftg/_xfit/` 里只入库日志和参数；预测文件和指向存档模型的链接（`_ckpt/`）不入库。
+

@@ -1,0 +1,17 @@
+done Daily-Neu_lag2 rc=0
+done C800_lag1 rc=0
+done Daily-Neu_lag1 rc=0
+done C800_lag2 rc=0
+done C800_s2_lag2 rc=0
+done C800_s2_lag1 rc=0
+done dDMV_lag2 rc=0
+done dDMV_lag1 rc=0
+done dDMV_s2_lag1 rc=0
+done dDMV_s2_lag2 rc=0
+done dDMV_s3_lag1 rc=0
+done dDMV_s3_lag2 rc=0
+done H256_lag2 rc=0
+done H256_lag1 rc=0
+done H256_s2_lag1 rc=0
+done H256_s2_lag2 rc=0
+ALLDONE

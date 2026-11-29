@@ -1,0 +1,23 @@
+[
+ {
+  "seed": 101,
+  "val_ic": 0.0832360190089675,
+  "best_epoch": 3,
+  "n_train_days": 692,
+  "loaded_from": "/home/ivenwu/projects/MFTG/runs/mftg/_xfit/_ckpt/C800_s2_lag1/2026H1_s101.pt"
+ },
+ {
+  "seed": 202,
+  "val_ic": 0.10063342749829263,
+  "best_epoch": 4,
+  "n_train_days": 692,
+  "loaded_from": "/home/ivenwu/projects/MFTG/runs/mftg/_xfit/_ckpt/C800_s2_lag1/2026H1_s202.pt"
+ },
+ {
+  "seed": 303,
+  "val_ic": 0.07707614829923996,
+  "best_epoch": 9,
+  "n_train_days": 692,
+  "loaded_from": "/home/ivenwu/projects/MFTG/runs/mftg/_xfit/_ckpt/C800_s2_lag1/2026H1_s303.pt"
+ }
+]

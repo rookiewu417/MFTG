@@ -1,0 +1,23 @@
+[
+ {
+  "seed": 7,
+  "val_ic": 0.10270196706716397,
+  "best_epoch": 1,
+  "n_train_days": 329,
+  "loaded_from": "/home/ivenwu/projects/MFTG/runs/mftg/_xfit/_ckpt/dDMV_lag1/2023H1_s7.pt"
+ },
+ {
+  "seed": 11,
+  "val_ic": 0.10738305868982544,
+  "best_epoch": 9,
+  "n_train_days": 329,
+  "loaded_from": "/home/ivenwu/projects/MFTG/runs/mftg/_xfit/_ckpt/dDMV_lag1/2023H1_s11.pt"
+ },
+ {
+  "seed": 42,
+  "val_ic": 0.10234565168780901,
+  "best_epoch": 3,
+  "n_train_days": 329,
+  "loaded_from": "/home/ivenwu/projects/MFTG/runs/mftg/_xfit/_ckpt/dDMV_lag1/2023H1_s42.pt"
+ }
+]
