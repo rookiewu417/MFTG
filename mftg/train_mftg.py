@@ -313,6 +313,9 @@ def rank_ic(p, y):
     return float(np.corrcoef(pd.Series(p).rank().to_numpy(), pd.Series(y).rank().to_numpy())[0, 1])
 
 
+TRAJ = {}      # --traj: (block, seed) -> [(tag, gradient step, z-scored test predictions fp16)]
+
+
 def run(D, blk, seed, args):
     tr, va, tv, test = D.split(blk, args.stride)
     cand = np.arange(max(D.LX, D.Di), D.T); pre = cand[D.dint[cand] < blk[1]][::args.stride]   # pretraining days (before the test)
@@ -335,7 +338,7 @@ def run(D, blk, seed, args):
                     patch=args.patch, graph=args.graph, lookback=args.lookback, ssl=args.pretrain > 0, weekly=args.weekly,
                     xmode=args.xmode, xh=args.xh).to(D.dev)
 
-    def fit(days, epochs, val_days=None):
+    def fit(days, epochs, val_days=None, snap=None):
         model = build()
         model.no_daily = bool(args.no_daily)
         xp = list(model.xb.parameters()) if model.xb is not None else []        # factor branch: own learning rate (--xlr x lr)
@@ -343,6 +346,9 @@ def run(D, blk, seed, args):
         opt = torch.optim.AdamW([{'params': rest}] + ([{'params': xp, 'lr': args.lr * args.xlr}] if xp else []), lr=args.lr, weight_decay=args.wd)
         best, best_state, best_ep, bad, hist = -1e9, None, 0, 0, []
         rng = np.random.default_rng(seed)
+        step, half = 0, -1
+        if snap is not None:                # --traj: one snapshot at half of the gradient steps, one at the end of every epoch
+            half = epochs * sum('z' in D.day(t) for t in days) // 2
         for pe in range(args.pretrain):     # features only (no labels): every day before the test window, incl. the label gap
             model.train(); losses = []; te = time.time()
             for t in rng.permutation(pre):
@@ -391,7 +397,10 @@ def run(D, blk, seed, args):
                     with torch.no_grad():
                         for v, e in zip(ps, eps): v.sub_(e)
                 nn.utils.clip_grad_norm_(model.parameters(), 3.0); opt.step(); losses.append(float(loss.detach()))
+                step += 1
+                if step == half: snap(model, 'half', step); model.train()
             rec = {'ep': ep + 1, 'loss': float(np.mean(losses)), 'sec': round(time.time() - te)}
+            if snap is not None: snap(model, f'ep{ep + 1}', step)
             if val_days is not None:
                 vic = float(np.mean([rank_ic(predict(model, t, D.day(t)['idx']), D.day(t)['yraw']) for t in val_days if 'z' in D.day(t)]))
                 rec['val_ic'] = vic
@@ -407,6 +416,19 @@ def run(D, blk, seed, args):
         saved = torch.load(ckpt, map_location=D.dev, weights_only=False)
         model = build(); model.no_daily = bool(args.no_daily); model.load_state_dict(saved['state'])
         info = {**saved['info'], 'loaded_from': str(ckpt)}
+    elif args.traj:         # refit stage only, for a given number of epochs; test predictions saved along the way
+        E = int(args.traj.split(',')[[int(x) for x in args.seeds.split(',')].index(seed)])
+        tq = [D.day(t, need_label=False) for t in test]; snaps = []
+        def snap(model, tag, step):
+            p = [predict(model, q['t'], q['idx']) for q in tq]
+            snaps.append((tag, step, np.concatenate([(v - v.mean()) / (v.std() + 1e-9) for v in p]).astype(np.float16)))
+        torch.manual_seed(seed)                 # explicit: the same initial weights as the first-stage model of a normal run
+        model, _, _, hist = fit(tv, E, snap=snap)
+        info = {'val_ic': float('nan'), 'best_epoch': E, 'hist': hist, 'n_train_days': len(tv), 'traj': [(g, s) for g, s, _ in snaps]}
+        TRAJ[(blk[0], seed)] = snaps
+        if args.save_model:
+            torch.save({'state': model.state_dict(), 'args': vars(args), 'block': blk[0], 'seed': seed,
+                        'info': {k: v for k, v in info.items() if k != 'hist'}}, ckpt)
     else:
         model, vic, bep, hist = fit(tr, args.epochs, va)
         info = {'val_ic': vic, 'best_epoch': bep, 'hist': hist, 'n_train_days': len(tr)}
@@ -494,6 +516,8 @@ def main():
     ap.add_argument('--save_model', type=int, default=0, help='save the final model of every block and seed as <out>/<name>/<block>_s<seed>.pt')
     ap.add_argument('--load_model', default='', help='directory of a --save_model run: skip training, predict the test window with its weights '
                     '(same model options and data layout; the test window may reach further than when it was trained)')
+    ap.add_argument('--traj', default='', help='refit stage only (training + validation days, no early stopping): epochs per seed, e.g. 2,12,10 '
+                    'in the order of --seeds; also writes <block>_traj_pred.npz with the test predictions at half of the gradient steps and after every epoch')
     ap.add_argument('--claim', type=int, default=0, help='helper next to a running job with the same --name: claim this --blocks list up front '
                     '(empty <block>_pred.npz placeholders, which the other process skips) and train only those blocks')
     a = ap.parse_args()
@@ -547,6 +571,9 @@ def main():
         st = np.concatenate([i for _, i in meta]).astype(np.int32)
         np.savez(dst, pred=pred.astype(np.float32), feature_date=fd, stock=st, stock_code=D.codes[st].astype('<U12'), seed_preds=np.stack(P).astype(np.float32))
         (out / f'{blk[0]}_log.json').write_text(json.dumps(infos, indent=1, default=str))
+        if a.traj:      # one array per seed [snapshots, rows]; tags and steps in the log's 'traj'
+            np.savez(out / f'{blk[0]}_traj_pred.npz', feature_date=fd, stock=st,
+                     **{f's{i["seed"]}': np.stack([p for _, _, p in TRAJ.pop((blk[0], i['seed']))]) for i in infos})
         ics, o = [], 0
         for t, idx in meta:
             y = D.y[t, idx]; m = np.isfinite(y)

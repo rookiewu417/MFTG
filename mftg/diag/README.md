@@ -15,3 +15,12 @@
 
 `runs/mftg/_xfit/` 里只入库日志和参数；预测文件和指向存档模型的链接（`_ckpt/`）不入库。
 
+## 训练长度实验与收尾评估（2026-12-04）
+
+对象是 `train_mftg.py --traj` 的结果（`runs/mftg/mach/<成员>_tj`、`<成员>_t12`，每个窗口一个 `<窗口>_traj_pred.npz`）。结论在 TRACKS.md"收尾评估与训练长度实验"。
+
+| 脚本 | 做什么 | 输出 |
+|---|---|---|
+| `traj_eval.py [run] [ref]` | 同一条重训轨迹上不同训练长度的成员：IC、中性化 IC、头部 IC、最高一组的波动率暴露，按周配对、按半年汇总。对比和判定标准写在脚本开头，都早于对应的结果 | `runs/mftg/_sig_eval/traj/`（Daily-Neu_tj）、`traj_<run>/`：`weekly.csv.gz`、`blocks.csv`、`contrasts.csv`、`stdout.log` |
+| `traj_export.py` | 把 `*_tj` 的三种长度（训练到底、一半步数、最多 6 轮）写成普通的成员预测文件，供 `sig_eval.py` 组集成 | `runs/mftg/_merge/traj/<成员>_<FULL\|HALF\|CAP6>/`（不入库） |
+| `sig_eval_7h.py` | `sig_eval.py` 去掉 2024H1（dSH 没有这个窗口的预测），参数相同 | 同 `sig_eval.py` |

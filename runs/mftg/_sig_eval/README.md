@@ -39,3 +39,44 @@ python mftg/sig_eval.py --out runs/mftg/_sig_eval/mach_main --jobs 5 \
 
 各目录旁边的 `*.stdout.log` 是运行时打印的汇总表。
 
+## 收尾评估与训练长度实验（2026-12-04）
+
+结论和表格在 TRACKS.md"收尾评估与训练长度实验"。`s0_*` 旁边的 `*.stdout.log`、`traj*` 目录里的 `stdout.log` 是运行时打印的汇总表。
+
+| 目录 | 脚本 | 内容 |
+|---|---|---|
+| `s0_mach/` | `mftg/sig_eval.py` | mach 预测：候选的几种构成（加入 Full-Neu、去掉或替换 C800_6 / H256_6）、每个成员只用 3 个种子的三组候选、换种子的基准 |
+| `s0_old_pl/` | `mftg/sig_eval.py` | 旧数据管线的预测：头部池内损失成员 dPL1、dPL3 替换 Daily-Neu |
+| `s0_old_sh/` | `mftg/diag/sig_eval_7h.py` | 旧数据管线的预测，7 个半年（缺 2024H1）：风格中性化标签成员 dSH 单独、替换 Daily-Neu、加入基准和旧候选 |
+| `traj/`、`traj_dDMV_tj/`、`traj_H256_tj/`、`traj_C800_tj/` | `mftg/diag/traj_eval.py` | 四个日线成员，重训阶段按正常轮数重跑：训练到底、一半步数、最多 6 轮的成员层面对比 |
+| `traj_Daily-Neu_t12/`、`traj_dDMV_t12/` | `mftg/diag/traj_eval.py` | 每个种子固定 12 轮：固定轮数与早停长度的对比，逐轮曲线，快照平均 |
+| `traj_ens/` | `mftg/diag/traj_export.py` + `mftg/sig_eval.py` | 集成层面：基准和 3 种子候选，日线成员分别取训练到底、一半步数、最多 6 轮 |
+
+```bash
+M=mach; G=_merge/mach
+python mftg/sig_eval.py --out runs/mftg/_sig_eval/s0_mach \
+    NEU4=$M/Daily-Neu+$M/H256+$M/C800+$M/Full-Neu \
+    CAND=$G/dDMV9+$G/H256_6+$G/C800_6+$M/fVOLf            CAND+F=$G/dDMV9+$G/H256_6+$G/C800_6+$M/fVOLf+$M/Full-Neu \
+    CAND-C=$G/dDMV9+$G/H256_6+$M/fVOLf                    F_for_C=$G/dDMV9+$G/H256_6+$M/fVOLf+$M/Full-Neu \
+    F_for_H=$G/dDMV9+$G/C800_6+$M/fVOLf+$M/Full-Neu      CAND3a=$M/dDMV+$M/H256+$M/C800+$M/fVOLf \
+    CAND3b=$M/dDMV_s2+$M/H256_s2+$M/C800_s2+$M/fVOLf     CAND3c=$M/dDMV_s3+$M/H256+$M/C800+$M/fVOLf \
+    NEU4b=$M/Daily-Neu+$M/H256_s2+$M/C800_s2+$M/Full-Neu
+python mftg/sig_eval.py --out runs/mftg/_sig_eval/s0_old_pl \
+    NEU4=Daily-Neu+Daily-Neu-H256+Daily-Neu-CSI800+Full-Neu \
+    PL1_D=e2e/dPL1+Daily-Neu-H256+Daily-Neu-CSI800+Full-Neu PL3_D=e2e/dPL3+Daily-Neu-H256+Daily-Neu-CSI800+Full-Neu \
+    m_D=Daily-Neu m_dPL1=e2e/dPL1 m_dPL3=e2e/dPL3
+python mftg/diag/sig_eval_7h.py --out runs/mftg/_sig_eval/s0_old_sh \
+    NEU4=Daily-Neu+Daily-Neu-H256+Daily-Neu-CSI800+Full-Neu NEU4+SH=Daily-Neu+Daily-Neu-H256+Daily-Neu-CSI800+Full-Neu+dSH \
+    SH_D=dSH+Daily-Neu-H256+Daily-Neu-CSI800+Full-Neu \
+    CANDo=_merge/dDMV9+_merge/H256_6+_merge/C800_6+ms/fVOLf CANDo+SH=_merge/dDMV9+_merge/H256_6+_merge/C800_6+ms/fVOLf+dSH \
+    m_D=Daily-Neu m_dSH=dSH
+
+python mftg/diag/traj_eval.py                                  # Daily-Neu_tj 对 mach/Daily-Neu
+python mftg/diag/traj_eval.py mach/dDMV_tj mach/dDMV           # H256_tj、C800_tj、dDMV_t12、Daily-Neu_t12 同理
+python mftg/diag/traj_export.py
+T=_merge/traj
+python mftg/sig_eval.py --out runs/mftg/_sig_eval/traj_ens \
+    NEU4_FULL=$T/Daily-Neu_FULL+$T/H256_FULL+$T/C800_FULL+mach/Full-Neu NEU4_HALF=… NEU4_CAP6=… \
+    CAND3_FULL=$T/dDMV_FULL+$T/H256_FULL+$T/C800_FULL+mach/fVOLf CAND3_HALF=… CAND3_CAP6=… \
+    CAND3_pHALF=$T/dDMV_FULL+$T/H256_HALF+$T/C800_HALF+mach/fVOLf CAND3_pCAP6=$T/dDMV_FULL+$T/H256_CAP6+$T/C800_CAP6+mach/fVOLf
+```
