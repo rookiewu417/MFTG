@@ -80,3 +80,13 @@ python mftg/sig_eval.py --out runs/mftg/_sig_eval/traj_ens \
     CAND3_FULL=$T/dDMV_FULL+$T/H256_FULL+$T/C800_FULL+mach/fVOLf CAND3_HALF=… CAND3_CAP6=… \
     CAND3_pHALF=$T/dDMV_FULL+$T/H256_HALF+$T/C800_HALF+mach/fVOLf CAND3_pCAP6=$T/dDMV_FULL+$T/H256_CAP6+$T/C800_CAP6+mach/fVOLf
 ```
+
+## 标签与输入的两个实验（2026-12-05）
+
+结论和表格在 TRACKS.md"封顶模型存档、标签与输入的两个实验"。
+
+| 目录 | 脚本 | 内容 |
+|---|---|---|
+| `slot_noise/` | `mftg/diag/slot_eval.py`、`slot_null_incr.py` | 候选集成的 dDMV 位置换种子（dDMV、dDMV_s2、dDMV_s3）时各指标的差，即噪声线；`null_incr.txt` 是换种子的增量 IC |
+| `slot_dDMVm/` | `mftg/diag/slot_eval.py dDMVm` | 风险调整标签的分子先减当日截面中位数（`--vol_dm 1`）的成员放进该位置 |
+| `slot_dDMVs/` | `mftg/diag/slot_eval.py dDMVs` | 日线价格输入按个股波动缩放（`--vol_scale 20`）的成员放进该位置 |

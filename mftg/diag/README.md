@@ -24,3 +24,13 @@
 | `traj_eval.py [run] [ref]` | 同一条重训轨迹上不同训练长度的成员：IC、中性化 IC、头部 IC、最高一组的波动率暴露，按周配对、按半年汇总。对比和判定标准写在脚本开头，都早于对应的结果 | `runs/mftg/_sig_eval/traj/`（Daily-Neu_tj）、`traj_<run>/`：`weekly.csv.gz`、`blocks.csv`、`contrasts.csv`、`stdout.log` |
 | `traj_export.py` | 把 `*_tj` 的三种长度（训练到底、一半步数、最多 6 轮）写成普通的成员预测文件，供 `sig_eval.py` 组集成 | `runs/mftg/_merge/traj/<成员>_<FULL\|HALF\|CAP6>/`（不入库） |
 | `sig_eval_7h.py` | `sig_eval.py` 去掉 2024H1（dSH 没有这个窗口的预测），参数相同 | 同 `sig_eval.py` |
+
+## 封顶模型存档、标签与输入的两个实验（2026-12-05）
+
+结论在 TRACKS.md"封顶模型存档、标签与输入的两个实验"。
+
+| 脚本 | 做什么 | 输出 |
+|---|---|---|
+| `c6_check.py` | 6 轮封顶的 2026H2X 模型（`runs/mftg/mach/*_c6`）：预测与训练长度实验第 6 轮快照的对比 | 打印 |
+| `slot_eval.py [成员]` | 候选集成里只换 dDMV 这个位置：新成员（`mach/<成员>`、`mach/<成员>_s2`）对同种子的 dDMV，按周配对；不带参数时只算种子噪声线。判定规则写在脚本开头，早于结果 | `runs/mftg/_sig_eval/slot_noise/`、`slot_<成员>/`：`weekly.csv.gz`、`noise.csv`、`contrasts.csv`、`stdout.log` |
+| `slot_null_incr.py` | 原版 dDMV 换一组种子相对集成的增量 IC，作为 `slot_eval.py` 里 `incr_ic` 的对照（结果出来后加的，只作记录） | 打印；`slot_noise/null_incr.txt` |

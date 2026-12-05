@@ -10,10 +10,12 @@ Model: per-day intraday Transformer over 48 bars -> attention-pooled day vector 
        Options: --rnn patch (PatchTST encoder instead of the GRU), --graph k (correlation-graph peer aggregation before the head),
        --pretrain n (next-day-bar self-supervised epochs first), --sam rho (sharpness-aware minimisation),
        --weekly n (extra GRU over n weekly bars), --demean 1 / 2 (market- / industry-relative daily price inputs),
+       --vol_scale n (daily price inputs scaled to the day's median volatility, own volatility as an input),
        --intra_demean 1 (market-relative intraday bars), --flow 2 (extra order-flow channels from build_flowx.py),
        --lob 1 (order-book channels from build_lob.py, 2024+).
 Loss: -IC against the rank-gauss label (optionally industry+size neutralised, optionally top-quintile weighted,
-optionally plus --pool_w x -IC inside the predicted top --pool_q, optionally risk-adjusted: --vol_label),
+optionally plus --pool_w x -IC inside the predicted top --pool_q, optionally risk-adjusted: --vol_label,
+with --vol_dm 1 on the return relative to the day's median stock),
 same windows / label / output format as weave/train.py so evaluation is shared with the Weave track.
 """
 import argparse, json, time
@@ -95,7 +97,8 @@ class Data:
         self.nx = self.extra.shape[2] if extra else 0
         self.xmode = 0; self.xf = None        # xmode 1: extra inputs of day t only, for the factor branch (Data.x leaves them in self.xf)
         log('data on gpu', tuple(self.intra.shape), tuple(self.daily.shape), f'{time.time()-t1:.0f}s')
-        self._cache = {}; self.train_start = 0; self.train_pool = 0; self.vol_label = 0
+        self._cache = {}; self.train_start = 0; self.train_pool = 0; self.vol_label = 0; self.vol_dm = 0
+        self.vs = None; self.vz = None; self.nv = 0     # --vol_scale: [T,N] day's median volatility / own volatility, [T,N] standardised log volatility
         self.LX = lookback; self.mm = None    # LX: days sliced per sample (> L with --weekly); mm: [T,4] market mean (--demean)
         self.mi = None                        # [T,48,4] market mean of the intraday price channels (--intra_demean)
         self.lob = None                       # fp16 [T,N,48,4] order-book channels (--lob, build_lob.py, 2024+)
@@ -116,7 +119,8 @@ class Data:
             if self.vol_label:      # risk-adjusted label: return / std of the last vol_label daily close-to-close log returns
                 r = self.daily[t - self.vol_label + 1:t + 1, torch.as_tensor(idx, device=self.dev), 3].float()
                 sd = np.maximum(r.std(0).cpu().numpy(), 0.005)
-            z = np.mean([ndtri((pd.Series(yk[t, idx] / sd).rank().to_numpy() - 0.5) / len(idx)) for yk in self.ys], 0)
+            yv = [(yk[t, idx] - np.median(yk[t, idx])) if self.vol_dm else yk[t, idx] for yk in self.ys]     # vol_dm: return relative to the day's median stock
+            z = np.mean([ndtri((pd.Series(v / sd).rank().to_numpy() - 0.5) / len(idx)) for v in yv], 0)
             z = (z - z.mean()) / (z.std() + 1e-9)
             if self.neutral:
                 X = [np.ones(len(idx))]; ind = self.ind[t, idx]
@@ -139,6 +143,8 @@ class Data:
             ie = ii if self.extra.device == ii.device else torch.as_tensor(idx)                                 # host copy (--extra_cpu)
             if self.xmode == 1: self.xf = self.extra[t, ie].to(self.dev).float()                               # [B,nx] day t only
             else: d = torch.cat([d, self.extra[t - L + 1:t + 1, ie].to(self.dev).permute(1, 0, 2).float()], -1)   # [B,L,10+nx]
+        if self.vs is not None:     # price channels as if the stock had the day-t median volatility; its own volatility is one more input (after the extra ones)
+            d = torch.cat([d[..., :4] * self.vs[t, ii][:, None, None], d[..., 4:], self.vz[t, ii][:, None, None].expand(-1, d.shape[1], 1)], -1)
         if self.mkt is not None: d = torch.cat([d, self.mkt[t - L + 1:t + 1].expand(len(idx), -1, -1)], -1)   # [B,L,10+K]
         it = self.intra[t - self.Di + 1:t + 1, ii].permute(1, 0, 2, 3).float()                 # [B,Di,48,5]
         if self.mi is not None:     # relative to the market's path of the same bar; days without bars stay 0
@@ -334,7 +340,7 @@ def run(D, blk, seed, args):
     def build():
         return MFTG(args.d, args.hidden, args.layers, not args.no_intra, cin={0: 5, 1: 8}.get(args.flow, 11) + 5 * bool(args.lob), xs=args.xs,
                     n_ind=int(D.ind.max()) + 1, center=args.intra_center, mkt=args.mkt,
-                    nmk=D.mkt.shape[1] if D.mkt is not None else 10, head=args.head, rnn=args.rnn, nx=D.nx,
+                    nmk=D.mkt.shape[1] if D.mkt is not None else 10, head=args.head, rnn=args.rnn, nx=D.nx + D.nv,
                     patch=args.patch, graph=args.graph, lookback=args.lookback, ssl=args.pretrain > 0, weekly=args.weekly,
                     xmode=args.xmode, xh=args.xh).to(D.dev)
 
@@ -467,6 +473,21 @@ def unpack_dir(data, parts):
             lock.rmdir()
 
 
+
+def vol_scale_inputs(D, n, xmode=0):
+    """--vol_scale: per day t and stock, sd = std of the last n daily close-to-close log returns (floor 0.005, as --vol_label).
+    D.vs = universe median of sd / sd (multiplies the price channels of the whole window), D.vz = log sd standardised over the universe."""
+    assert xmode == 0, '--vol_scale adds a daily input, which the --xmode 1 model does not read'
+    c = D.daily[..., 3].float(); sd = torch.full((D.T, D.N), float('nan'), device=D.dev)
+    for s in range(n - 1, D.T, 256):
+        e = min(s + 256, D.T); sd[s:e] = c[s - n + 1:e].unfold(0, n, 1).std(-1)
+    sd = sd.clamp(min=0.005); u = torch.from_numpy(D.univ).to(D.dev)
+    su = torch.where(u, sd, torch.full_like(sd, float('nan'))); lv = su.log()
+    mu = lv.nanmean(1, keepdim=True); sg = ((lv - mu) ** 2).nanmean(1, keepdim=True).sqrt()
+    D.vs = torch.nan_to_num(su.nanmedian(1, keepdim=True).values / sd, nan=1.0)
+    D.vz = torch.nan_to_num(((sd.log() - mu) / (sg + 1e-9)).clamp(-5, 5), nan=0.0); D.nv = 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data', default='/content/e2e'); ap.add_argument('--out', default='/content/out/e2e')
@@ -505,6 +526,9 @@ def main():
     ap.add_argument('--weekly', type=int, default=0, help='long-horizon branch over this many 5-day bars (52 = one year; 0 = off)')
     ap.add_argument('--demean', type=int, default=0, help='subtract the day\'s tradable-universe mean (1) or SW-1 industry mean (2) from the daily price channels')
     ap.add_argument('--vol_label', type=int, default=0, help='risk-adjusted label: divide returns by the std of the last N daily returns (0 = off)')
+    ap.add_argument('--vol_dm', type=int, default=0, help='with --vol_label: subtract the day\'s cross-sectional median return before dividing by the volatility')
+    ap.add_argument('--vol_scale', type=int, default=0, help='scale the daily price channels by (universe median / own) std of the last N daily returns as of day t; '
+                    'the standardised log std is one more daily input (0 = off)')
     ap.add_argument('--extra', type=int, default=0, help='append the extra per-stock daily inputs (extra.npy: money flow, margin, reports, valuation)')
     ap.add_argument('--xdrop', type=float, default=0, help='training-time dropout on the extra inputs, per sample and input')
     ap.add_argument('--extra_file', default='extra.npy', help='file name of the extra inputs inside --data (e.g. a hybrid factor pack)')
@@ -534,7 +558,8 @@ def main():
     if a.flow >= 2: unpack_flow(a.data, '/content/up/flowx.tgz.part', 'flow_x.npy', 'FLOWX_DONE')
     if a.lob: unpack_flow(a.data, '/content/up/lob.tgz.part', 'lob.npy', 'LOB_DONE')
     D = Data(a.data, a.label, a.neutral, torch.device(a.device), a.lookback, a.days_intra, a.flow, not a.no_intra, bool(a.mkt), (a.extra_file if a.extra else False), a.extra_keep, bool(a.extra_cpu))
-    D.xmode = a.xmode; D.train_start = a.train_start; D.train_pool = a.train_pool; D.vol_label = a.vol_label
+    D.xmode = a.xmode; D.train_start = a.train_start; D.train_pool = a.train_pool; D.vol_label = a.vol_label; D.vol_dm = a.vol_dm
+    if a.vol_scale: vol_scale_inputs(D, a.vol_scale, a.xmode)
     if a.lob: D.lob = torch.from_numpy(np.load(Path(a.data) / 'lob.npy', mmap_mode='r')[:]).to(D.dev)
     if a.weekly: D.LX = max(a.lookback, 5 * a.weekly)
     if a.intra_demean:      # per day and bar: mean over tradable stocks that have bars that day

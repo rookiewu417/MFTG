@@ -1,0 +1,81 @@
+== in-sample means (e_ = ensemble with that slot, m_ = the slot member alone)
+              ic     nic  head_ic  top_vol  incr_ic  corr_ref_member
+var                                                                 
+e_new_a   0.1278  0.0650   0.0441  -0.5538      NaN              NaN
+e_new_ab  0.1280  0.0648   0.0422  -0.5638      NaN              NaN
+e_new_b   0.1277  0.0645   0.0409  -0.5737      NaN              NaN
+e_ref_a   0.1276  0.0646   0.0427  -0.5903      NaN              NaN
+e_ref_ab  0.1272  0.0643   0.0438  -0.5879      NaN              NaN
+e_ref_b   0.1265  0.0639   0.0430  -0.5851      NaN              NaN
+e_ref_c   0.1265  0.0640   0.0448  -0.5932      NaN              NaN
+m_new_a   0.1182  0.0602   0.0449  -0.3833   0.0155           0.8918
+m_new_ab  0.1211  0.0616   0.0443  -0.4507   0.0163           0.9272
+m_new_b   0.1197  0.0605   0.0407  -0.4881   0.0160           0.8970
+m_ref_a   0.1226  0.0606   0.0381  -0.5456      NaN              NaN
+m_ref_ab  0.1206  0.0597   0.0399  -0.5334      NaN              NaN
+m_ref_b   0.1148  0.0572   0.0422  -0.5004      NaN              NaN
+m_ref_c   0.1180  0.0581   0.0434  -0.5320      NaN              NaN
+
+== 2026H2X means (record only)
+              ic     nic  head_ic  top_vol  incr_ic  corr_ref_member
+var                                                                 
+e_new_a   0.1448  0.0796   0.0072  -0.1476      NaN              NaN
+e_new_ab  0.1480  0.0793   0.0094  -0.1932      NaN              NaN
+e_new_b   0.1509  0.0788   0.0087  -0.2294      NaN              NaN
+e_ref_a   0.1410  0.0783   0.0004  -0.1779      NaN              NaN
+e_ref_ab  0.1462  0.0786   0.0091  -0.2271      NaN              NaN
+e_ref_b   0.1508  0.0784   0.0091  -0.2799      NaN              NaN
+e_ref_c   0.1491  0.0788   0.0181  -0.2655      NaN              NaN
+m_new_a   0.1668  0.0859   0.0497  -0.3644   0.0472           0.8438
+m_new_ab  0.1817  0.0867   0.0456  -0.4727   0.0465           0.9076
+m_new_b   0.1941  0.0857   0.0503  -0.5656   0.0451           0.9270
+m_ref_a   0.1497  0.0817   0.0640  -0.4972      NaN              NaN
+m_ref_ab  0.1711  0.0835   0.0668  -0.6014      NaN              NaN
+m_ref_b   0.1904  0.0818   0.0552  -0.6667      NaN              NaN
+m_ref_c   0.1793  0.0835   0.0735  -0.5740      NaN              NaN
+
+== seed-only differences in the slot (3 seeds each)
+       pair period  metric    mean  t_week  blocks_pos  blocks  weeks
+ref_b-ref_a     IS     nic -0.0007 -1.6041           5       8    197
+ref_b-ref_a     IS head_ic  0.0004  0.2399           6       8    197
+ref_b-ref_a     IS      ic -0.0011 -1.6933           3       8    197
+ref_b-ref_a    OOS     nic  0.0001  0.0205           1       1     18
+ref_b-ref_a    OOS head_ic  0.0087  1.5094           1       1     18
+ref_b-ref_a    OOS      ic  0.0098  1.1545           1       1     18
+ref_c-ref_a     IS     nic -0.0007 -1.8437           4       8    197
+ref_c-ref_a     IS head_ic  0.0021  1.4737           6       8    197
+ref_c-ref_a     IS      ic -0.0011 -1.7206           3       8    197
+ref_c-ref_a    OOS     nic  0.0004  0.2555           1       1     18
+ref_c-ref_a    OOS head_ic  0.0177  2.4882           1       1     18
+ref_c-ref_a    OOS      ic  0.0081  1.4872           1       1     18
+ref_c-ref_b     IS     nic  0.0000  0.1029           4       8    197
+ref_c-ref_b     IS head_ic  0.0018  1.1873           4       8    197
+ref_c-ref_b     IS      ic  0.0001  0.0831           3       8    197
+ref_c-ref_b    OOS     nic  0.0004  0.2724           1       1     18
+ref_c-ref_b    OOS head_ic  0.0091  1.6096           1       1     18
+ref_c-ref_b    OOS      ic -0.0016 -0.4048           0       1     18
+
+NOISE (largest absolute in-sample mean difference): {'head_ic': 0.0021, 'ic': 0.0011, 'nic': 0.0007}
+
+== dDMVs in the slot vs dDMV with the same seeds (ensemble level, paired by week)
+         pair period  metric    mean  t_week  blocks_pos  blocks  weeks
+  new_a-ref_a     IS     nic  0.0003  0.6743           4       8    197
+  new_a-ref_a     IS head_ic  0.0015  0.8419           5       8    197
+  new_a-ref_a     IS      ic  0.0002  0.2929           5       8    197
+  new_a-ref_a    OOS     nic  0.0013  0.5289           1       1     18
+  new_a-ref_a    OOS head_ic  0.0068  1.0944           1       1     18
+  new_a-ref_a    OOS      ic  0.0037  0.8479           1       1     18
+  new_b-ref_b     IS     nic  0.0006  1.3391           4       8    197
+  new_b-ref_b     IS head_ic -0.0022 -1.3439           3       8    197
+  new_b-ref_b     IS      ic  0.0013  1.1241           6       8    197
+  new_b-ref_b    OOS     nic  0.0004  0.2631           1       1     18
+  new_b-ref_b    OOS head_ic -0.0004 -0.0711           0       1     18
+  new_b-ref_b    OOS      ic  0.0001  0.0291           1       1     18
+new_ab-ref_ab     IS     nic  0.0005  1.2682           5       8    197
+new_ab-ref_ab     IS head_ic -0.0016 -1.1330           2       8    197
+new_ab-ref_ab     IS      ic  0.0008  0.9555           6       8    197
+new_ab-ref_ab    OOS     nic  0.0007  0.4009           1       1     18
+new_ab-ref_ab    OOS head_ic  0.0003  0.0595           1       1     18
+new_ab-ref_ab    OOS      ic  0.0017  0.5466           1       1     18
+
+verdict by the rule in the docstring: no gain

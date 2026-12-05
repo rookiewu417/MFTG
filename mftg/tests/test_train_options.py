@@ -70,6 +70,9 @@ OPTION_SETS = [
     ['--flow', '2', '--intra_demean', '1', '--demean', '2', '--vol_label', '20'],
     ['--flow', '1', '--lob', '1'],
     ['--lob', '1'],
+    ['--no_intra', '1', '--demean', '1', '--vol_label', '20', '--vol_dm', '1'],
+    ['--no_intra', '1', '--demean', '1', '--vol_label', '20', '--vol_scale', '20'],
+    ['--vol_scale', '20', '--extra', '1', '--xdrop', '0.2', '--mkt', '2'],
 ]
 
 
@@ -89,11 +92,13 @@ def test_tiny_run_with_new_options(tmp_path, opts):
         got = a[k[2:]]; assert (float(got) == float(v)) if isinstance(got, (int, float)) else got == v
 
 
-def test_saved_model_reproduces_the_predictions(tmp_path):
+@pytest.mark.parametrize('opts', [['--flow', '1', '--vol_label', '20'], ['--no_intra', '1', '--demean', '1', '--vol_label', '20', '--vol_dm', '1', '--vol_scale', '20']],
+                         ids=lambda o: ' '.join(o))
+def test_saved_model_reproduces_the_predictions(tmp_path, opts):
     data = tmp_path / 'e2e'; _synthetic(data)
     base = [sys.executable, str(Path(train_mftg.__file__)), '--data', str(data), '--out', str(tmp_path / 'out'), '--blocks', '2024H2',
             '--seeds', '7,11', '--neutral', '1', '--refit', '1', '--epochs', '2', '--patience', '1', '--lookback', '20', '--days_intra', '3',
-            '--d', '8', '--hidden', '8', '--layers', '1', '--stride', '10', '--device', 'cpu', '--amp', '0', '--flow', '1', '--vol_label', '20']
+            '--d', '8', '--hidden', '8', '--layers', '1', '--stride', '10', '--device', 'cpu', '--amp', '0'] + opts
     r = subprocess.run(base + ['--name', 'fit', '--save_model', '1'], capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stderr[-2000:]
     assert (tmp_path / 'out' / 'fit' / '2024H2_s7.pt').exists() and (tmp_path / 'out' / 'fit' / '2024H2_s11.pt').exists()
@@ -103,6 +108,43 @@ def test_saved_model_reproduces_the_predictions(tmp_path):
     assert np.array_equal(a['stock'], b['stock']) and np.allclose(a['seed_preds'], b['seed_preds'], atol=1e-6)
     log = json.loads((tmp_path / 'out' / 'again' / '2024H2_log.json').read_text())
     assert all('loaded_from' in x and 'best_epoch' in x for x in log)
+
+
+def _cpu_data(tmp_path, neutral=0):
+    data = tmp_path / 'e2e'; _synthetic(data, T=120, N=150)
+    return train_mftg.Data(str(data), 'y10', neutral, torch.device('cpu'), 20, 3, intra=False)
+
+
+def test_vol_dm_label_is_the_market_relative_return_over_volatility(tmp_path):
+    from scipy.stats import norm, rankdata
+    D = _cpu_data(tmp_path); D.vol_label = 20; t = 100
+    D.ys = [D.ys[0].astype(np.float64)]; D.y = D.ys[-1]; y = D.y[t].copy()
+    sd = np.maximum(D.daily[t - 19:t + 1, :, 3].float().std(0).numpy(), 0.005)
+    def gauss(v): z = norm.ppf((rankdata(v) - 0.5) / len(v)); return (z - z.mean()) / z.std()
+    plain = D.day(t)['z'].copy()
+    assert np.allclose(plain, gauss(y / sd), atol=1e-5)                        # option off: raw return / volatility, as before
+    D.vol_dm = 1; D._cache.clear(); rel = D.day(t)['z'].copy()
+    assert np.allclose(rel, gauss((y - np.median(y)) / sd), atol=1e-5)
+    D.ys = [D.ys[0] + 0.3]; D.y = D.ys[-1]; D._cache.clear()                   # the whole market moves by the same amount
+    assert np.allclose(D.day(t)['z'], rel, atol=1e-5)                          # ... the market-relative label does not change
+    D.vol_dm = 0; D._cache.clear()
+    assert not np.allclose(D.day(t)['z'], plain, atol=1e-2)                    # ... the plain one ranks low-volatility stocks higher
+
+
+def test_vol_scale_inputs(tmp_path):
+    D = _cpu_data(tmp_path); t = 100; idx = np.arange(0, D.N, 3)
+    raw, _, _ = D.x(t, idx)
+    assert raw.shape == (len(idx), 20, 10) and torch.equal(raw, D.daily[t - 19:t + 1, idx].permute(1, 0, 2).float())   # option off: unchanged
+    train_mftg.vol_scale_inputs(D, 20); d, _, _ = D.x(t, idx)
+    sd = D.daily[t - 19:t + 1, :, 3].float().std(0).clamp(min=0.005)           # the same volatility as --vol_label 20
+    assert d.shape == (len(idx), 20, 11) and D.nv == 1
+    assert torch.allclose(d[..., :4], raw[..., :4] * (sd.median() / sd[idx])[:, None, None], rtol=1e-5, atol=1e-8)
+    assert torch.equal(d[..., 4:10], raw[..., 4:])
+    assert torch.allclose(d[..., 10], d[:, :1, 10].expand(-1, 20))             # one value per stock, repeated over the window
+    assert abs(float(D.vz[t].mean())) < 1e-4 and abs(float(D.vz[t].std()) - 1) < 0.01
+    assert torch.allclose(D.vz[t], (sd.log() - sd.log().mean()) / sd.log().std(unbiased=False), atol=1e-4)
+    assert abs(float((d[..., 3].std() / raw[..., 3].std())) - 1) < 0.2         # typical size of the price inputs stays the same
+    with pytest.raises(AssertionError): train_mftg.vol_scale_inputs(D, 20, xmode=1)
 
 
 def test_market_gate_starts_open():

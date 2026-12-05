@@ -1,0 +1,5 @@
+pair
+dDMV over the ensemble with dDMV_s2       0.0157
+dDMV_s2 over the ensemble with dDMV       0.0096
+dDMV_s3 over the ensemble with dDMV       0.0096
+dDMV_s3 over the ensemble with dDMV_s2    0.0106
