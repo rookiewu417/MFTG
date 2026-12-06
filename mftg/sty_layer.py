@@ -19,7 +19,7 @@ from multiprocessing import Pool
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from sig_eval import ensemble, rank, ric, resid, zrank, univ, Y10, IS_BLOCKS, OOS
+from sig_eval import ensemble, rank, ric, resid, zrank, srank, RESID, univ, Y10, IS_BLOCKS, OOS
 from sty_eval import styles, inddum, STYLES
 
 LAYER_STY = ['size', 'beta', 'volatility', 'liquidity', 'momentum', 'rev20', 'rev5', 'bp', 'ep', 'growth']
@@ -46,7 +46,7 @@ def eval_ens(args):
             if m.sum() < 100: continue
             j, p, y = j[m], p[m], y[m]; n = len(j)
             S = styles(t, j); D, _ = inddum(t, j); Sa = S.to_numpy()
-            zp = std(zrank(p)); ry = std(rank(y)); X = np.column_stack([D, Sa])
+            zp = std(srank(p)); ry = std(rank(y)); X = np.column_stack([D, Sa])
             coef, *_ = np.linalg.lstsq(X, zp, rcond=None); nd = D.shape[1]
             parts = {'industry': D @ coef[:nd]}
             for i, k in enumerate(STYLES): parts[k] = Sa[:, i] * coef[nd + i]
@@ -75,6 +75,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument('specs', nargs='+'); ap.add_argument('--out', required=True)
     ap.add_argument('--jobs', type=int, default=8)
     a = ap.parse_args(); od = Path(a.out); od.mkdir(parents=True, exist_ok=True)
+    (od / 'convention.txt').write_text(f'style-free score = residual of the {"rank-gauss" if RESID == "gauss" else "uniform rank"} of the score (MFTG_RESID={RESID})\n')
     specs = [(s.split('=')[0], s.split('=')[1].split('+')) for s in a.specs]; order = [n for n, _ in specs]
     with Pool(min(a.jobs, len(specs))) as pool: res = pool.map(eval_ens, specs)
     sh, dec, lay = (pd.concat([r[i] for r in res], ignore_index=True) for i in range(3))

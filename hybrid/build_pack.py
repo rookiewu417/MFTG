@@ -22,7 +22,13 @@ Stages (run in order by default; --stage picks one):
           <out>/screen_report.csv lists every variant with the reason it was dropped.
   pack    <out>/extra_h.npy [T, N, K] fp16 + extra_h_names.json for a name list (default main.txt); train_mftg.py --extra_file extra_h.npy.
           Any other subset of the panels can be packed later with --names FILE --pack NAME (the panels stay on disk).
-usage: pixi run python hybrid/build_pack.py [--stage panels|screen|pack] [--out build/mach/hybrid] [--nproc 10]
+  tick    (not part of 'all'; written 2026-12-07 for the one tick-factor arm) tick / order-book variants that may join the main set, again without the label:
+            the same coverage rule; not frozen; not one of the keys whose new values mach's acceptance check found below 0.98 rank correlation
+            with the old ones on either exchange (docs/factor_notes.md in mach: tick_herding, tick_herding__imb); then, in order of coverage,
+            |corr| < 0.5 with every wide-set factor and with every tick factor already kept (the 0.5 rule of the main set, applied against the
+            whole wide set).  Writes tick_main.txt, main_t.txt (= main.txt followed by tick_main.txt) and tick_report.csv; pack with
+            --stage pack --names main_t.txt --pack extra_ht (its first columns are the columns of extra_h.npy, in the same order).
+usage: pixi run python hybrid/build_pack.py [--stage panels|screen|pack|tick] [--out build/mach/hybrid] [--nproc 10]
 """
 import argparse, json, os, sys, time
 from multiprocessing import Pool
@@ -34,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared')); sys.pat
 from common import MACH, OUT, SHARED, load_axes
 
 STATE = ('industry', 'list_day', 'up_limit', 'down_limit')
+TICK_LOW = ('tick_herding', 'tick_herding__imb')      # mach docs/factor_notes.md, acceptance of the re-written tick factors: Shanghai 0.95-0.96
 GAP_MAX = 0.3
 t0 = time.time()
 def log(*a): print(f'[{time.time()-t0:6.0f}s]', *a, flush=True)
@@ -140,6 +147,40 @@ def stage_screen(A, cat):
     print('wide', len(w), w.grp.value_counts().to_dict(), '| main', len(mn), mn.grp.value_counts().to_dict())
     print('candidates |corr|: median %.3f, 90%% %.3f;  max |gap IC| among candidates %.3f;  mean |y10 IC| wide %.4f (report only)'
           % (np.median(off), np.quantile(off, 0.9), cand.ic_gap.abs().max(), w.ic_y10.abs().mean()))
+
+
+def stage_tick(A, cat):
+    st = pd.read_csv(A.out / 'stats.csv'); dates, _ = load_axes(); D = dates.strftime('%Y-%m-%d').to_numpy(); univ = np.load(SHARED / 'base' / 'univ.npy').astype(bool)
+    tk = st[st.category.isin(['tick', 'orderbook'])].copy().reset_index(drop=True); tk['why'] = ''
+    ycols = [c for c in st.columns if c.startswith('cov_20')]
+    cov_ok = (tk['first'].fillna('9') <= '2020-03-31') & (tk['last'].fillna('') >= D[-20]) & (tk.frac_days_cov50 >= 0.95) & (tk[ycols].min(1) >= 0.6)
+    tk.loc[tk.frozen == 1, 'why'] = 'frozen'
+    tk.loc[(tk.why == '') & ~cov_ok, 'why'] = 'coverage'
+    tk.loc[(tk.why == '') & tk.key.isin(TICK_LOW), 'why'] = 'new values below 0.98 with the old ones (mach acceptance)'
+    tk.loc[(tk.why == '') & (tk.ic_gap.abs() > GAP_MAX), 'why'] = 'look-ahead (overnight gap IC)'
+    cand = tk[tk.why == ''].sort_values(['cov_mean', 'key'], ascending=[False, True]); keys = cand.key.tolist()
+    wide = [l.strip() for l in (A.out / 'wide.txt').read_text().splitlines() if l.strip()]
+    days = np.where(D >= '2020-01-02')[0][::5]; log('tick candidates', len(keys), 'wide', len(wide), 'sample days', len(days))
+    Xa = np.stack([np.load(A.out / 'panel' / f'{k}.npy', mmap_mode='r')[days] for k in keys], -1)
+    Xb = np.stack([np.load(A.out / 'panel' / f'{k}.npy', mmap_mode='r')[days] for k in wide], -1)
+    C = np.zeros((len(keys), len(wide))); CT = np.zeros((len(keys), len(keys)))
+    for d in range(len(days)):
+        a = Xa[d].astype(np.float32); b = Xb[d].astype(np.float32); m = (b != 0).mean(1) > 0.5
+        a = a[m]; b = b[m]; a = (a - a.mean(0)) / (a.std(0) + 1e-6); b = (b - b.mean(0)) / (b.std(0) + 1e-6); C += a.T @ b / len(a); CT += a.T @ a / len(a)
+    C /= len(days); CT /= len(days); mx = np.abs(C).max(1); keep = []
+    for i in range(len(keys)):
+        j = int(np.abs(C[i]).argmax())
+        if mx[i] >= 0.5: tk.loc[tk.key == keys[i], 'why'] = f'|corr| {mx[i]:.2f} with {wide[j]} (wide set)'; continue
+        k = next((k for k in keep if abs(CT[i, k]) >= 0.5), None)
+        if k is None: keep.append(i)
+        else: tk.loc[tk.key == keys[i], 'why'] = f'|corr| {abs(CT[i, k]):.2f} with {keys[k]} (tick, kept)'
+    tk['max_corr_wide'] = tk.key.map(dict(zip(keys, mx)))
+    tk.to_csv(A.out / 'tick_report.csv', index=False); sel = [keys[i] for i in keep]
+    main = [l.strip() for l in (A.out / 'main.txt').read_text().splitlines() if l.strip()]
+    (A.out / 'tick_main.txt').write_text('\n'.join(sel) + '\n'); (A.out / 'main_t.txt').write_text('\n'.join(main + sel) + '\n')
+    print('tick / order-book variants', len(tk)); print(tk.why.str.replace(r'\|corr\| .* \(wide set\)', '|corr| >= 0.5 with a wide-set factor', regex=True)
+                                                      .str.replace(r'\|corr\| .* \(tick, kept\)', '|corr| >= 0.5 with a kept tick factor', regex=True).replace('', 'kept').value_counts().to_string())
+    print('kept', len(sel), ':', ' '.join(sel)); print('by theme:', tk[tk.key.isin(sel)].theme.value_counts().to_dict(), '| main_t', len(main) + len(sel))
 
 
 def stage_pack(A, cat):

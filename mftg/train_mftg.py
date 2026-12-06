@@ -43,6 +43,8 @@ BLOCKS = [  # name, test_start, test_end, val_start, val_label_end, train_label_
     ('2024H1', 20240101, 20240630, 20230101, 20231231, 20221231),
     ('2026H2', 20260701, 20260731, 20250701, 20260630, 20250630),
     ('2026H2X', 20260701, 20261125, 20250701, 20260630, 20250630),   # same fit as 2026H2, test extended to the end of the data (CAL_END)
+    ('2026H2F', 20260701, 20991231, 20250701, 20260630, 20250630),   # forward tracking: the 2026H2X fit again, test up to the end of whatever panel is given
+                                                                      # (predict only: --load_model <run dir> --load_block 2026H2X)
 ]
 
 
@@ -463,7 +465,7 @@ def run(D, blk, seed, args):
         if best_state is not None: model.load_state_dict(best_state)
         return model, best, best_ep, hist
 
-    ckpt = Path(args.load_model or Path(args.out) / args.name) / f'{blk[0]}_s{seed}.pt'
+    ckpt = Path(args.load_model or Path(args.out) / args.name) / f'{(args.load_block if args.load_model else "") or blk[0]}_s{seed}.pt'
     if args.load_model:     # predict only, with the weights a --save_model run left for this block and seed
         saved = torch.load(ckpt, map_location=D.dev, weights_only=False)
         model = build(); model.no_daily = bool(args.no_daily); model.load_state_dict(saved['state'])
@@ -596,6 +598,8 @@ def main():
     ap.add_argument('--save_model', type=int, default=0, help='save the final model of every block and seed as <out>/<name>/<block>_s<seed>.pt')
     ap.add_argument('--load_model', default='', help='directory of a --save_model run: skip training, predict the test window with its weights '
                     '(same model options and data layout; the test window may reach further than when it was trained)')
+    ap.add_argument('--load_block', default='', help='with --load_model: block name of the saved weights to load (default: the block being predicted), '
+                    'e.g. --blocks 2026H2F --load_block 2026H2X')
     ap.add_argument('--traj', default='', help='refit stage only (training + validation days, no early stopping): epochs per seed, e.g. 2,12,10 '
                     'in the order of --seeds; also writes <block>_traj_pred.npz with the test predictions at half of the gradient steps and after every epoch')
     ap.add_argument('--claim', type=int, default=0, help='helper next to a running job with the same --name: claim this --blocks list up front '

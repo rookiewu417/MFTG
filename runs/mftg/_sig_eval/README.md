@@ -1,5 +1,7 @@
 # 信号口径评估结果（2026-10-31 至 11-01）
 
+> **去风格口径（2026-12-07）。** `conv/`、`tick/`、`fwd/` 之外的所有目录，去风格的指标（中性化 IC、纯 IC、增量 IC、风格 R²、右尾铰链 IC 等）都是对打分的均匀排名取残差算的。`mftg/sig_eval.py`、`sty_eval.py`、`sty_layer.py` 现在默认对正态化的排名取残差，下面的命令要在前面加 `MFTG_RESID=rank` 才得到这些目录里的数（`mftg/diag/oos_weeks.py`、`sig_eval_7h.py` 同理；其余 `mftg/diag/` 脚本没有变）。新生成的目录里有 `convention.txt` 写明口径。
+
 从这一轮起项目不做组合优化，只按信号评估。结论和表格写在 TRACKS.md 的"信号口径重新评估""风格暴露""每个风格的占比与分层"三节；这里是对应的原始输出。全部在远程机器镜像 `~/remote/projects/MFTG` 上运行，命令见 `run.sh`（`bash runs/mftg/_sig_eval/run.sh styles layers` 只重跑后两批）。
 
 口径：8 个半年（2022H2–2026H1，197 个周截面）为样本内，2026H2X（2026-07-01 至 09-10，约 9 周）为样本外；可交易股票池，标签 y10；集成 = 成员逐日 z-score 后等权。
@@ -113,4 +115,19 @@ python mftg/sig_eval.py --out runs/mftg/_sig_eval/mach_factor \
     CAND=$G/dDMV9+$G/H256_6+$G/C800_6+$M/fVOLf FACT=$G/dDMV9+$G/H256_6+$G/C800_6+$M/fVOLf+$G/hR1_9 \
     CAND+hR0=$G/dDMV9+$G/H256_6+$G/C800_6+$M/fVOLf+$G/hR0_9 R_hR1=$G/hR1_9+$G/H256_6+$G/C800_6+$M/fVOLf \
     NEU4=$M/Daily-Neu+$M/H256+$M/C800+$M/Full-Neu m_dDMV9=$G/dDMV9 m_hR1_9=$G/hR1_9 m_hR0_9=$G/hR0_9
+```
+
+## 去风格口径对照与逐笔因子臂（2026-12-07）
+
+结论和表格在 TRACKS.md"逐笔因子臂、去风格口径、前向跟踪的准备"。
+
+| 目录 | 脚本 | 内容 |
+|---|---|---|
+| `conv/` | `mftg/diag/conv_table.py` | 基准、候选、加因子版在两种去风格口径下的逐周指标（`weekly.csv.gz`，列 `conv` = rank / gauss）、候选 − 基准和加因子版 − 候选的配对对比（`contrasts.csv`）、两种口径下的种子噪声线（`noise.csv`） |
+| `tick/` | `mftg/diag/tick_eval.py` | 逐笔因子臂：候选 + hT1 对候选 + hR1，三组种子各自和合并，以及所有成员同样去风格的形式；`contrasts_gauss.csv` 是规则用的口径，`contrasts_rank.csv` 只作记录。按规则的判定在 `tick.stdout.log` 里 |
+| `fwd/`（还没有） | `mftg/diag/fwd_ledger.py` | 前向跟踪的台账 `ledger.csv`，只追加。第一次运行在 2027-01 初 |
+
+```bash
+python -W ignore mftg/diag/conv_table.py
+python -W ignore mftg/diag/tick_eval.py
 ```

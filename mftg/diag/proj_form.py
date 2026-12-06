@@ -8,6 +8,8 @@ averaging lifts the right-tail metrics far more than any new member did.  Descri
 for CAND and NEU4, the contrast CAND - NEU4 inside each form, and each form against 'rank'.  Metrics and design as in arm_eval.py (14 styles).
 Usage: pixi run python -W ignore mftg/diag/proj_form.py   -> runs/mftg/_sig_eval/proj_form/
 """
+import os
+for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'): os.environ.setdefault(_v, '1')     # one BLAS thread per pool worker: 9 workers x 12 threads made these scripts 30x slower
 import sys
 from multiprocessing import Pool
 from pathlib import Path

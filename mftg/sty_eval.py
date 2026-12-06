@@ -27,7 +27,7 @@ from multiprocessing import Pool
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from sig_eval import (ensemble, rank, ric, resid, zrank, univ, Y10, Y5, IND, LMV, STY, IS_BLOCKS, OOS, OUT, B, T)
+from sig_eval import (ensemble, rank, ric, resid, zrank, srank, RESID, univ, Y10, Y5, IND, LMV, STY, IS_BLOCKS, OOS, OUT, B, T)
 
 _ex = 'sty6' if (OUT / 'mftg' / 'sty6.npy').exists() else 'extra'      # sty6: the six fundamental styles alone (mftg/build_sty6.py, from mach)
 EX = np.load(OUT / 'mftg' / f'{_ex}.npy', mmap_mode='r')
@@ -74,7 +74,7 @@ def eval_ens(args):
             y = Y10[t, j]; m = np.isfinite(y)
             if m.sum() < 100: continue
             j, p, y = j[m], p[m], y[m]
-            S = styles(t, j); D, ii = inddum(t, j); zp = zrank(p); Sa = S.to_numpy()
+            S = styles(t, j); D, ii = inddum(t, j); zp = srank(p); Sa = S.to_numpy()
             Xb = np.column_stack([D, S[BASE].to_numpy()]); Xa = np.column_stack([D, Sa])
             r = {'ens': name, 'block': b, 't': t, 'ic': ric(p, y)}
             for k in STYLES: r[f'x_{k}'] = ric(p, S[k].to_numpy()); r[f'sic_{k}'] = ric(S[k].to_numpy(), y)
@@ -92,7 +92,7 @@ def eval_ens(args):
             y5 = Y5[t, j]; m5 = np.isfinite(y5)
             if m5.sum() > 100:
                 lo, hi = np.nanpercentile(y5[m5], [1, 99]); yy = np.clip(y5[m5], lo, hi); yy = yy - yy.mean()
-                z5 = zrank(p[m5]); X5 = np.column_stack([D[m5], Sa[m5]])
+                z5 = srank(p[m5]); X5 = np.column_stack([D[m5], Sa[m5]])
                 f = {'ens': name, 'block': b, 't': t, 'raw': (z5 @ yy) / (z5 @ z5)}
                 cf, *_ = np.linalg.lstsq(np.column_stack([X5, z5]), yy, rcond=None); f['pure'] = cf[-1]
                 cs, *_ = np.linalg.lstsq(X5, yy, rcond=None)
@@ -111,6 +111,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument('specs', nargs='+'); ap.add_argument('--out', required=True)
     ap.add_argument('--jobs', type=int, default=8)
     a = ap.parse_args(); od = Path(a.out); od.mkdir(parents=True, exist_ok=True)
+    (od / 'convention.txt').write_text(f'style-free score = residual of the {"rank-gauss" if RESID == "gauss" else "uniform rank"} of the score (MFTG_RESID={RESID})\n')
     specs = [(s.split('=')[0], s.split('=')[1].split('+')) for s in a.specs]
     with Pool(min(a.jobs, len(specs))) as pool: res = pool.map(eval_ens, specs)
     w = pd.concat([r[0] for r in res], ignore_index=True); fr = pd.concat([r[1] for r in res], ignore_index=True)

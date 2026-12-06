@@ -4,7 +4,8 @@ Ensemble = equal-weight mean of per-date z-scored members (members = paths under
 same as ens_eval.py). Scored on weekly cross-sections (every 5th prediction date of each block) on the tradable universe.
 
 Writes to --out (CSV per table):
-  blocks.csv    per ensemble x block: RankIC vs y10, neutral RankIC (signal ranked, residual on SW-1 industry dummies +
+  convention.txt  how the score was made style-free (see RESID below; set MFTG_RESID=rank to reproduce tables made before 2026-12-07)
+  blocks.csv    per ensemble x block: RankIC vs y10, neutral RankIC (signal rank-gaussed, residual on SW-1 industry dummies +
                 log circ mv + beta / volatility / liquidity / momentum), head IC (inside the signal's top 30%)
   summary.csv   per ensemble over the in-sample blocks: IC mean / std / ICIR / share > 0, neutral IC and ICIR,
                 head IC, out-of-sample IC (2026H2X), half-years with IC above the reference ensemble (first spec)
@@ -18,11 +19,12 @@ Writes to --out (CSV per table):
                 plus industry + styles (new information the reference does not carry)
 Usage: python mftg/sig_eval.py NAME=m1+m2+... [NAME=...] --out DIR [--jobs 8]
 """
-import argparse, sys
+import argparse, os, sys
 from multiprocessing import Pool
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from scipy.special import ndtri
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared'))
 from common import OUT, RUNS, load_axes, SHARED
 
@@ -72,6 +74,19 @@ def resid(z, X):
 
 
 def zrank(p): r = rank(p); return (r - r.mean()) / (r.std() + 1e-12)
+def grank(p): r = rank(p); return ndtri((r - 0.5) / len(r))
+
+
+# How a score is made style-free before its residual is taken:
+#   'gauss' (default since 2026-12-07)  the score's rank mapped to a normal distribution;
+#   'rank'                              the uniform rank, as in every table made before that date (MFTG_RESID=rank reproduces them).
+# The uniform rank spaces all names equally and so flattens both tails; the raw z-score is left-skewed and its residual depends on the score's
+# scale (its head becomes a high-volatility book).  Rank-gauss keeps only the order and gives the tails their spread back.  The head of the
+# style-free score is close to volatility-neutral under both rank forms (mftg/diag/conv_table.py: +0.06 / -0.04); an earlier note here said the
+# uniform rank left it tilted to low volatility - that was a misreading (TRACKS.md, section of 2026-12-07).
+# Labels are not affected: RankIC uses plain ranks throughout.
+RESID = os.environ.get('MFTG_RESID', 'gauss')
+def srank(p): return grank(p) if RESID == 'gauss' else zrank(p)
 
 
 def eval_ens(args):
@@ -88,7 +103,7 @@ def eval_ens(args):
             y = Y10[t, j0]; m = np.isfinite(y)
             if m.sum() < 100: continue                         # label not known yet (end of the data)
             j, p, y = j0[m], p0[m], y[m]
-            X = design(t, j); zp = zrank(p); n = len(j)
+            X = design(t, j); zp = srank(p); n = len(j)
             ic = ric(p, y); nic = ric(resid(zp, X), y)
             top = np.argsort(p)[-int(n * 0.3):]; head = ric(p[top], y[top])
             bits = IDX[t, j]; mk = np.nanmean(y)
@@ -125,7 +140,7 @@ def eval_ens(args):
             if r is not None:
                 rr = r.reindex(pd.MultiIndex.from_arrays([np.full(n, t), j])).to_numpy(); mm = np.isfinite(rr)
                 if mm.sum() > 100:
-                    Xr = np.column_stack([X[mm], zrank(rr[mm])])
+                    Xr = np.column_stack([X[mm], srank(rr[mm])])
                     out['incr'].append({'ens': name, 'block': b, 't': t, 'corr_ref': ric(p[mm], rr[mm]),
                                         'incr_ic': ric(resid(zp[mm], Xr), y[mm])})
     return {k: pd.DataFrame(v) for k, v in out.items()}
@@ -135,6 +150,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument('specs', nargs='+'); ap.add_argument('--out', required=True)
     ap.add_argument('--jobs', type=int, default=8)
     a = ap.parse_args(); od = Path(a.out); od.mkdir(parents=True, exist_ok=True)
+    (od / 'convention.txt').write_text(f'style-free score = residual of the {"rank-gauss" if RESID == "gauss" else "uniform rank"} of the score (MFTG_RESID={RESID})\n')
     specs = [(s.split('=')[0], s.split('=')[1].split('+')) for s in a.specs]; ref = specs[0][1]
     with Pool(min(a.jobs, len(specs))) as pool: res = pool.map(eval_ens, [(n, ms, ref) for n, ms in specs])
     cat = {k: pd.concat([r[k] for r in res if len(r[k])], ignore_index=True) for k in res[0]}

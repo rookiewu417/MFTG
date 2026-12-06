@@ -25,6 +25,8 @@ Added after the 5-style run (same code, nothing else changed): argument 14 -> X 
     L_res = corr( -max(Q30(rp) - rp, 0), e )   (positive = the bottom 30% is picked and ordered well)      e1r = mean residual y10 of the bottom 10% by rp (bp).
 Usage: pixi run python -W ignore mftg/diag/hinge_eval.py [14]   -> runs/mftg/_sig_eval/hinge0/  (hinge14/ with 14)
 """
+import os
+for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'): os.environ.setdefault(_v, '1')     # one BLAS thread per pool worker: 9 workers x 12 threads made these scripts 30x slower
 import sys
 from multiprocessing import Pool
 from pathlib import Path
@@ -61,11 +63,15 @@ def zs(s): return s.groupby(level=0).transform(lambda v: (v - v.mean()) / (v.std
 def pear(a, b): return float(np.corrcoef(a, b)[0, 1])
 
 
-def hinge_scores(p, y, X):
-    """p score, y raw y10, X design -> dict of the weekly metrics."""
-    n = len(p); zp = S.zrank(p); rp = S.resid(zp, X); e = S.resid(S.zrank(y), X); ey = S.resid(y, X)
+GAUSS = False   # True (set by the scripts written after 2026-12-06): rp = residual of the rank-gauss score instead of its uniform rank; the label side stays as it is
+
+
+def hinge_scores(p, y, X, vol=None):
+    """p score, y raw y10, X design -> dict of the weekly metrics.  vol (z-scored volatility) adds tvr = its mean in the top 10% by rp."""
+    n = len(p); zp = S.grank(p) if GAUSS else S.zrank(p); rp = S.resid(zp, X); e = S.resid(S.zrank(y), X); ey = S.resid(y, X)
     o = np.argsort(p); top = o[-int(n * 0.3):]; u = (S.rank(p) - 0.5) / n; k = n // 10
-    return {'ic': S.ric(p, y), 'nic': S.ric(rp, y), 'head_ic': S.ric(p[top], y[top]),
+    xv = {} if vol is None else {'tvr': float(np.nanmean(vol[np.argsort(rp)[-k:]]))}
+    return {**xv, 'ic': S.ric(p, y), 'nic': S.ric(rp, y), 'head_ic': S.ric(p[top], y[top]),
             'H_res': pear(np.maximum(rp - np.quantile(rp, 0.7), 0), e), 'H_raw': pear(np.maximum(u - 0.7, 0), e),
             'e10': 1e4 * float(ey[o[-k:]].mean()), 'e10r': 1e4 * float(ey[np.argsort(rp)[-k:]].mean()),
             'L_res': pear(-np.maximum(np.quantile(rp, 0.3) - rp, 0), e), 'e1r': 1e4 * float(ey[np.argsort(rp)[:k]].mean()), 'n': n}

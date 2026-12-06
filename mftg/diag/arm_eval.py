@@ -39,6 +39,8 @@ Added 2026-12-06, after a dry run of this script on the first 5 blocks (not part
 Usage: pixi run python -W ignore mftg/diag/arm_eval.py              first seed set          -> runs/mftg/_sig_eval/arms_a/
        pixi run python -W ignore mftg/diag/arm_eval.py a _s2 _s3    the three sets + pooled -> runs/mftg/_sig_eval/arms_abc/   ('a' = no suffix)
 """
+import os
+for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'): os.environ.setdefault(_v, '1')     # one BLAS thread per pool worker: 9 workers x 12 threads made these scripts 30x slower
 import sys
 from multiprocessing import Pool
 from pathlib import Path

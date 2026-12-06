@@ -2,7 +2,7 @@
 
 MFTG 的"加因子版"：端到端模型的输入除了原始行情，还加入本地 mach 因子库（`~/projects/mach`）里的手写因子。
 
-**现状（2026-12-06）**：mach 上的版本已做完。加因子版 = 端到端版的候选集成 + 一个带 281 个因子的日线成员（hR1_9）。完整记录在根目录 TRACKS.md"加因子版在 mach 上：因子包、多头端指标、五个实验臂"，结果摘要在根目录 README。本文件第一节是 mach 上的做法；其后各节是 2026-10-31 至 11-02 在旧数据管线上的试验记录（产物已丢失，结论保留，mach 上的结果与之一致）。
+**现状（2026-12-07）**：mach 上的版本已做完。加因子版 = 端到端版的候选集成 + 一个带 281 个因子的日线成员（hR1_9）。之后试了一次加入逐笔因子，没有增益；因子这条线不再做模型改动，接下来只有前向跟踪。完整记录在根目录 TRACKS.md"加因子版在 mach 上：因子包、多头端指标、五个实验臂"和"逐笔因子臂、去风格口径、前向跟踪的准备"，结果摘要在根目录 README。本文件第一节是 mach 上的做法；其后各节是 2026-10-31 至 11-02 在旧数据管线上的试验记录（产物已丢失，结论保留，mach 上的结果与之一致）。
 
 ## mach 上的版本
 
@@ -18,12 +18,15 @@ pixi run python -W ignore hybrid/build_pack.py --stage pack --names wide_ext.txt
 | panels | `panel/<key>.npy`：mach 目录里每个变体（825 个）在 MFTG 坐标轴上的面板，按天在股票池内 rank-gauss，缺失为 0；`stats.csv`：覆盖率，以及只作报告的 IC |
 | screen | `wide.txt`（691 个）、`main.txt`（281 个），按数据来源分组的 `*_daily / _intra / _ext / _mkt.txt`，`screen_report.csv`（每个变体被剔除的原因） |
 | pack | `extra_h.npy`（主集合，[2039, 5470, 281]，fp16，5.8 GB）+ `extra_h_names.json`，接 `train_mftg.py --extra 1 --extra_file extra_h.npy` |
+| tick（不在默认的三步里） | `tick_main.txt`（25 个逐笔因子）、`main_t.txt`（主集合 + 这 25 个，306 个）、`tick_report.csv`；再用 `--stage pack --names main_t.txt --pack extra_ht` 打成 `extra_ht.npy` |
 
 筛选规则和下文"筛选规则"一节相同（不看标签），多了两条：逐笔、盘口类 95 个先不进主包（多数是新旧值拼接，切点在样本外窗口内；其余 2024–25 年才有值）；主集合是在宽集合内按 \|ρ\| ≥ 0.5 再去一次重。825 个里：逐笔 / 盘口 95、状态变量 4、覆盖率 20、近重复 15，宽集合 691（日内 407、日线 148、非行情 136），主集合 281（151 / 70 / 60）。
 
 **成员**：hR1 = dDMV 的配置（`--refit 1 --neutral 1 --no_intra 1 --hidden 128 --vol_label 20 --demean 1`）+ `--train_start 20200401 --extra 1 --extra_file extra_h.npy --xmode 1`，三组种子合并成 `_merge/mach/hR1_9`，作为第 5 个成员加入候选。对照 hR0 是同样的配置不带因子。
 
-**结果**（样本内 197 周，相对候选；详见 TRACKS.md）：纯 IC +0.0067（t 5.7，8/8 个半年），中性化 IC +0.0073，RankIC +0.0029，右尾铰链 IC +0.0051（t 4.5，8/8），头部去风格收益 +4.6 bp / 10 日（t 2.2），原始头部 IC −0.002；不带因子的 hR0 加入没有增量。空头端的增益大于多头端。把训练目标改成去风格、强调头部的版本（hN0 / hN1），以及双线性接法（hN2），都没有超过旧设计加事后去风格。评估脚本 `mftg/diag/arm_eval.py`（判定规则写在开头）、`mftg/diag/hinge_eval.py`、`mftg/diag/proj_form.py`。
+**结果**（样本内 197 周，相对候选；详见 TRACKS.md）：纯 IC +0.0067（t 5.7，8/8 个半年），中性化 IC +0.0073，RankIC +0.0029，右尾铰链 IC +0.0051（t 4.5，8/8），头部去风格收益 +4.6 bp / 10 日（t 2.2），原始头部 IC −0.002；不带因子的 hR0 加入没有增量。空头端的增益大于多头端。把训练目标改成去风格、强调头部的版本（hN0 / hN1），以及双线性接法（hN2），都没有超过旧设计加事后去风格。评估脚本 `mftg/diag/arm_eval.py`（判定规则写在开头）、`mftg/diag/hinge_eval.py`、`mftg/diag/proj_form.py`。这一段是 2026-12-07 之前的去风格口径；现在默认的口径下，纯 IC +0.0066（t 5.5，8/8），右尾铰链 IC +0.0043（t 3.6，8/8），头部去风格收益 +4.4 bp（t 1.9，5/8）。
+
+**逐笔因子臂（2026-12-07，无增益）**：逐笔、盘口类 95 个变体按同样不看标签的规则筛选：已冻结 3、覆盖率 29、mach 验收里新旧值秩相关低于 0.98 的 2（`tick_herding`、`tick_herding__imb`）、与宽集合里某个因子 \|ρ\| ≥ 0.5 的 32、与已留下的逐笔因子 \|ρ\| ≥ 0.5 的 4，留下 25 个。hT1 = hR1 换成 306 个因子，三组种子。加入候选后与 hR1 相比（样本内，各 9 个种子）：纯 IC −0.0001，右尾铰链 IC −0.0001，种子噪声线 0.0019 和 0.0015，三组种子正负不一。规则和后果事先写在 `mftg/diag/tick_eval.py` 开头：无增益则加因子版保持不变，因子这条线不再做模型改动。这个否定只覆盖这 25 个因子放进这一个日线成员的做法。
 
 下面各节的脚本（`export_delta.py`、`build_factors.py`、`screen.py`、`build_extra.py`、`run_adl.sh`、`eval_batch.sh`、`probe_groups.sh`、`lin_probe.py`、`attrib.py`、`exposure.py`）是为旧环境写的，没有迁到 mach。
 

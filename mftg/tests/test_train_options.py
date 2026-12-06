@@ -114,6 +114,17 @@ def test_saved_model_reproduces_the_predictions(tmp_path, opts):
     assert all('loaded_from' in x and 'best_epoch' in x for x in log)
 
 
+def test_load_block_predicts_another_window_with_saved_weights(tmp_path):
+    data = tmp_path / 'e2e'; _synthetic(data)
+    base = [sys.executable, str(Path(train_mftg.__file__)), '--data', str(data), '--out', str(tmp_path / 'out'), '--seeds', '7', '--neutral', '1', '--refit', '1',
+            '--epochs', '2', '--patience', '1', '--lookback', '20', '--d', '8', '--hidden', '8', '--layers', '1', '--stride', '10', '--device', 'cpu', '--amp', '0', '--no_intra', '1']
+    r = subprocess.run(base + ['--name', 'fit', '--blocks', '2024H1', '--save_model', '1'], capture_output=True, text=True, timeout=600); assert r.returncode == 0, r.stderr[-2000:]
+    r = subprocess.run(base + ['--name', 'fwd', '--blocks', '2024H2', '--load_model', str(tmp_path / 'out' / 'fit'), '--load_block', '2024H1'], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    z = np.load(tmp_path / 'out' / 'fwd' / '2024H2_pred.npz'); log = json.loads((tmp_path / 'out' / 'fwd' / '2024H2_log.json').read_text())
+    assert np.isfinite(z['pred']).all() and z['feature_date'].min() >= 20240701 and log[0]['loaded_from'].endswith('2024H1_s7.pt')
+
+
 def _cpu_data(tmp_path, neutral=0):
     data = tmp_path / 'e2e'; _synthetic(data, T=120, N=150)
     return train_mftg.Data(str(data), 'y10', neutral, torch.device('cpu'), 20, 3, intra=False)
