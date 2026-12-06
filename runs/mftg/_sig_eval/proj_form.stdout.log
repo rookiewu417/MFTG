@@ -1,0 +1,71 @@
+== in-sample means
+                   H_res     e10r   L_res       e1r     nic   H_raw      e10  top_vol      ic  head_ic
+var                                                                                                   
+CAND|ens_proj     0.0565  62.3788  0.0729  -98.9221  0.0593  0.0601  75.0598   0.6112  0.0509  -0.0084
+CAND|member_proj  0.0561  61.5765  0.0720  -96.8427  0.0587  0.0596  74.0026   0.6220  0.0504  -0.0080
+CAND|rank         0.0423  36.6099  0.0458  -40.3713  0.0489  0.0209   7.8179  -0.5900  0.1270   0.0444
+NEU4|ens_proj     0.0546  61.6570  0.0712 -100.6360  0.0552  0.0586  75.0582   0.7729  0.0444  -0.0136
+NEU4|member_proj  0.0543  60.8549  0.0707 -100.7500  0.0549  0.0582  74.5580   0.7689  0.0444  -0.0135
+NEU4|rank         0.0385  30.4373  0.0444  -38.0649  0.0468  0.0168   4.6528  -0.6024  0.1220   0.0391
+
+== 2026H2X means (record only)
+                   H_res     e10r   L_res      e1r     nic   H_raw      e10  top_vol      ic  head_ic
+var                                                                                                  
+CAND|ens_proj     0.0393  40.1468  0.0598 -84.7792  0.0330  0.0426  45.3534   0.6454  0.0217  -0.0682
+CAND|member_proj  0.0392  40.0526  0.0592 -84.9593  0.0327  0.0423  43.4716   0.6428  0.0217  -0.0662
+CAND|rank         0.0377  40.4106  0.0442 -40.4828  0.0425  0.0212   2.2794  -0.2432  0.1473   0.0101
+NEU4|ens_proj     0.0177  11.8419  0.0509 -84.9853  0.0182  0.0237  22.4773   0.8413  0.0060  -0.1032
+NEU4|member_proj  0.0180  11.4017  0.0515 -82.5933  0.0182  0.0241  22.2247   0.8387  0.0060  -0.1022
+NEU4|rank         0.0229  13.2431  0.0386 -45.7981  0.0361  0.0093 -15.3211   0.2161  0.1234  -0.0748
+
+== IS contrasts: mean difference
+metric                              H_res     e10r   L_res      e1r     nic   H_raw      e10  top_vol      ic  head_ic
+pair                                                                                                                  
+CAND|ens_proj-CAND|rank            0.0142  25.7689  0.0270 -58.5508  0.0105  0.0392  67.2420   1.2012 -0.0761  -0.0528
+CAND|member_proj-CAND|rank         0.0139  24.9666  0.0262 -56.4714  0.0098  0.0387  66.1848   1.2120 -0.0766  -0.0524
+NEU4|ens_proj-NEU4|rank            0.0160  31.2198  0.0268 -62.5710  0.0084  0.0418  70.4054   1.3753 -0.0776  -0.0528
+NEU4|member_proj-NEU4|rank         0.0157  30.4176  0.0263 -62.6850  0.0081  0.0414  69.9052   1.3713 -0.0776  -0.0527
+CAND|member_proj-CAND|ens_proj    -0.0004  -0.8023 -0.0008   2.0794 -0.0006 -0.0005  -1.0572   0.0108 -0.0005   0.0004
+NEU4|member_proj-NEU4|ens_proj    -0.0003  -0.8021 -0.0004  -0.1140 -0.0002 -0.0004  -0.5002  -0.0040 -0.0000   0.0001
+CAND|rank-NEU4|rank                0.0037   6.1726  0.0014  -2.3064  0.0021  0.0041   3.1651   0.0124  0.0050   0.0053
+CAND|ens_proj-NEU4|ens_proj        0.0019   0.7218  0.0017   1.7139  0.0042  0.0015   0.0017  -0.1617  0.0065   0.0053
+CAND|member_proj-NEU4|member_proj  0.0019   0.7216  0.0013   3.9073  0.0038  0.0014  -0.5553  -0.1469  0.0060   0.0055
+
+== IS contrasts: t (mbb4)
+metric                             H_res  e10r  L_res   e1r  nic  H_raw   e10  top_vol   ic  head_ic
+pair                                                                                                
+CAND|ens_proj-CAND|rank              6.0   5.6    8.1 -12.7  3.3   12.7  12.0     32.7 -5.5     -4.1
+CAND|member_proj-CAND|rank           5.8   5.4    7.7 -11.8  3.0   12.6  11.7     32.7 -5.6     -4.1
+NEU4|ens_proj-NEU4|rank              5.8   5.8    7.5 -11.9  2.2   12.3  11.9     33.7 -5.0     -3.9
+NEU4|member_proj-NEU4|rank           5.6   5.7    7.3 -12.3  2.1   12.1  11.7     33.7 -5.0     -3.9
+CAND|member_proj-CAND|ens_proj      -2.4  -1.2   -3.7   2.4 -3.4   -3.4  -1.3      5.6 -2.5      0.5
+NEU4|member_proj-NEU4|ens_proj      -2.7  -1.7   -3.7  -0.2 -2.2   -3.6  -0.8     -4.7 -0.0      0.2
+CAND|rank-NEU4|rank                  4.0   3.5    1.4  -1.4  2.0    5.0   1.9      0.7  2.0      1.8
+CAND|ens_proj-NEU4|ens_proj          1.7   0.3    1.9   0.8  4.2    1.4   0.0    -22.8  5.2      2.4
+CAND|member_proj-NEU4|member_proj    1.8   0.3    1.6   2.1  4.0    1.3  -0.3    -23.9  5.1      2.5
+
+== IS contrasts: half-years positive
+metric                             H_res  e10r  L_res  e1r  nic  H_raw  e10  top_vol  ic  head_ic
+pair                                                                                             
+CAND|ens_proj-CAND|rank                8     8      8    0    6      8    8        8   0        1
+CAND|member_proj-CAND|rank             8     8      8    0    6      8    8        8   0        1
+NEU4|ens_proj-NEU4|rank                7     8      8    0    6      8    8        8   0        1
+NEU4|member_proj-NEU4|rank             7     8      8    0    6      8    8        8   0        1
+CAND|member_proj-CAND|ens_proj         2     1      2    5    1      0    3        7   2        4
+NEU4|member_proj-NEU4|ens_proj         2     4      2    5    2      1    3        0   3        5
+CAND|rank-NEU4|rank                    7     8      6    2    6      8    6        5   8        7
+CAND|ens_proj-NEU4|ens_proj            6     5      6    7    8      6    3        0   8        6
+CAND|member_proj-NEU4|member_proj      6     6      5    5    8      5    5        0   8        6
+
+== OOS contrasts: mean difference
+metric                              H_res     e10r   L_res      e1r     nic   H_raw      e10  top_vol      ic  head_ic
+pair                                                                                                                  
+CAND|ens_proj-CAND|rank            0.0016  -0.2637  0.0157 -44.2964 -0.0095  0.0214  43.0741   0.8886 -0.1256  -0.0783
+CAND|member_proj-CAND|rank         0.0014  -0.3580  0.0151 -44.4764 -0.0098  0.0211  41.1923   0.8860 -0.1256  -0.0763
+NEU4|ens_proj-NEU4|rank           -0.0052  -1.4012  0.0123 -39.1872 -0.0180  0.0145  37.7984   0.6253 -0.1173  -0.0284
+NEU4|member_proj-NEU4|rank        -0.0049  -1.8414  0.0128 -36.7952 -0.0179  0.0149  37.5459   0.6227 -0.1173  -0.0274
+CAND|member_proj-CAND|ens_proj    -0.0002  -0.0943 -0.0006  -0.1800 -0.0003 -0.0003  -1.8818  -0.0026 -0.0000   0.0020
+NEU4|member_proj-NEU4|ens_proj     0.0002  -0.4402  0.0006   2.3920  0.0000  0.0004  -0.2525  -0.0026 -0.0000   0.0010
+CAND|rank-NEU4|rank                0.0148  27.1675  0.0055   5.3153  0.0064  0.0119  17.6005  -0.4592  0.0239   0.0850
+CAND|ens_proj-NEU4|ens_proj        0.0216  28.3049  0.0089   0.2061  0.0148  0.0188  22.8761  -0.1959  0.0157   0.0350
+CAND|member_proj-NEU4|member_proj  0.0212  28.6509  0.0078  -2.3660  0.0145  0.0182  21.2469  -0.1960  0.0157   0.0360

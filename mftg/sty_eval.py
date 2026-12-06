@@ -3,7 +3,7 @@
 Styles (per date: winsorised 1/99 pct, z-scored on the cross-section, missing = 0):
   size (log circ mv), size_nl (size^3 orthogonal to size), beta, volatility, liquidity, momentum (styles.npy),
   rev20 / rev5 (past 20 / 5 day log return), bp, ep, dv, roe, leverage (debt to assets), growth (net profit yoy)
-  (the last six from build/mftg/extra.npy, point in time, already rank-gauss).
+  (the last six from <OUT>/mftg/sty6.npy (mftg/build_sty6.py; extra.npy in the old pipeline), point in time, already rank-gauss).
 
 Writes to --out:
   expo.csv        univariate exposure: mean weekly rank corr of score with each style (in sample), t, share of weeks with
@@ -29,8 +29,9 @@ import numpy as np
 import pandas as pd
 from sig_eval import (ensemble, rank, ric, resid, zrank, univ, Y10, Y5, IND, LMV, STY, IS_BLOCKS, OOS, OUT, B, T)
 
-EX = np.load(OUT / 'mftg' / 'extra.npy', mmap_mode='r')
-EXN = json.load(open(OUT / 'mftg' / 'extra_names.json'))
+_ex = 'sty6' if (OUT / 'mftg' / 'sty6.npy').exists() else 'extra'      # sty6: the six fundamental styles alone (mftg/build_sty6.py, from mach)
+EX = np.load(OUT / 'mftg' / f'{_ex}.npy', mmap_mode='r')
+EXN = json.load(open(OUT / 'mftg' / f'{_ex}_names.json'))
 EXS = {'bp': 'bp', 'ep': 'ep', 'dv': 'dv', 'roe': 'fi_roe', 'leverage': 'fi_debt_to_assets', 'growth': 'fi_netprofit_yoy'}
 LC = pd.DataFrame(np.log(np.load(B / 'aclose.npy'))).ffill().to_numpy()
 IND_CODES = json.load(open(B / 'meta.json'))['ind_codes']

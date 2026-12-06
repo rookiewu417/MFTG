@@ -7,7 +7,7 @@ MFTG（Multi-Frequency Transformer-GRU）只使用原始行情：日线、5 分�
 项目分两个版本，用同一个数据包、同样的滚动窗口和种子比较：
 
 - **端到端版**（本文主体）：只用上面的原始行情。
-- **加因子版**（[`hybrid/`](hybrid/README.md)）：同一个模型，输入再加上 mach 因子库里的手写因子。此前在旧数据管线上试过两批，结论见该目录的说明；mach 上的版本还没有开始。
+- **加因子版**（[`hybrid/`](hybrid/README.md)）：端到端版的候选集成，再加一个带 281 个 mach 手写因子的日线成员。结果见下面"加因子版"一小节。
 
 本仓库包含数据构建、训练脚本、全部实验的预测产物和实验记录。本项目把模型输出当作一个因子来评价，只看信号本身，不做组合优化。
 
@@ -44,6 +44,31 @@ MFTG（Multi-Frequency Transformer-GRU）只使用原始行情：日线、5 分�
 - **独立信息来自风险调整标签的成员和日内成员**：相对基准的增量 IC，Full-Neu 0.036、fVOLf 0.039、dDMV9 0.024，Daily-Neu、H256、CSI800 三个日线成员约为 0。
 - **不推荐去掉 CSI800 成员**：去掉后样本内更高（IC 0.129，中性化 IC 0.067），但在样本外后 7 周，CSI800 成员的中性化 IC 是各成员里最高的，去掉它的集成中性化 IC 反而低于基准（0.052 对 0.059）。
 - **重训与迁移前一致**：同一配置的成员，新旧预测的逐日秩相关按成员平均为 0.975–0.999。日内成员在最佳 epoch 相同的窗口不低于 0.993；个别窗口早停选到了不同的 epoch，秩相关降到 0.92–0.98，该窗口的 IC 可以相差 0.01–0.02。
+
+### 加因子版
+
+**组成**：候选的四个成员，加上 hR1_9 作为第 5 个成员等权平均。hR1_9 是 dDMV 的配置从 2020-04 起训练（因子从 2020 年才有），当天的 281 个因子经一个独立的 MLP 分支加到 GRU 的状态上，9 个种子。因子只按数据质量筛选（覆盖率、前视兜底、相关去重），不看标签；逐笔和盘口类因子没有放进去。
+
+同样的评估口径（样本内 197 个周截面；结果在 `runs/mftg/_sig_eval/mach_factor/`、`arms_abc/`）。纯 IC 比中性化 IC 多剔除 9 个风格（共 14 个）；右尾铰链 IC 和头部去风格收益是为多头端设的两个指标：前者只给打分最高的 30% 计分，后者是去风格打分最高 10% 的股票扣掉行业和风格之后的 10 日收益。
+
+| 指标 | 候选 | 加因子版 | 差（逐周 t，为正的半年数） |
+|---|---|---|---|
+| RankIC / ICIR | 0.127 / 0.80 | 0.130 / 0.84 | +0.003（2.0，7/8） |
+| 中性化 IC / ICIR | 0.064 / 0.91 | 0.072 / 0.92 | +0.007（8/8） |
+| 纯 IC（行业 + 14 个风格） | 0.049 | 0.056 | +0.007（5.7，8/8） |
+| 右尾铰链 IC | 0.042 | 0.047 | +0.005（4.5，8/8） |
+| 头部去风格收益（bp / 10 日） | 36.6 | 41.2 | +4.6（2.2，6/8） |
+| 头部 IC（原始） | 0.044 | 0.042 | −0.002（−0.7） |
+| 10 组年化超额：最低组 / 最高组 / 多空 | −37.4% / +14.1% / 51.5% | −39.5% / +14.3% / 53.9% | |
+| 行业和风格解释的打分方差 | 54% | 49% | |
+| 样本外 RankIC / 中性化 IC（18 周） | 0.147 / 0.079 | 0.152 / 0.086 | |
+
+- **因子带来的是去风格后的信息**：纯 IC 和中性化 IC 各 +0.007，8 个半年都更高；同样配置但不带因子的成员加进去没有任何增量。旧数据管线上的结论（纯 IC +0.006 到 +0.008）复现了。
+- **空头端受益更多**：排序上的增益右尾约占四成；最高一组的收益几乎没变（+14.3% 对 +14.1%），最低一组更低。多头端排序的改善是明确的，收益上的改善不显著，原始头部 IC 没有提高。
+- **按事先的判定规则是"有得有失"**：主判据（右尾铰链 IC、头部去风格收益超过种子噪声线，三组种子各自为正）全部通过，但打分头部的波动暴露比噪声线高一点（−0.581 对 −0.590）。
+- **换训练目标和接法没有用**：把标签、损失和早停都改成去风格、只强调头部的版本，以及把因子改成低秩双线性项，都没有超过"旧设计 + 事后去风格"。
+- **怎么去风格比换模型影响大**：上面的去风格指标都是先把打分排名、再取残差。改成先取残差再排名，候选的纯 IC 从 0.049 变成 0.059，头部去风格收益从 37 bp 变成 62 bp；但那样的头部是一篮子高波动股票，收益要对冲风格才拿得到，样本外也没有体现在多头端。以后用哪种口径还没有定。
+- 这是在已经反复使用的 8 个半年上的结果，样本外 18 周方向一致但对照成员也有增量。干净的检验要等新的数据；模型都已存档。
 
 完整的方案、训练和可信度说明见各轮实验记录 [`TRACKS.md`](TRACKS.md)。
 
@@ -125,6 +150,7 @@ mach 重训的预测在 `runs/mftg/mach/<成员>/`（成员名同上表，Daily-
 | **信号口径复核为无增益** | PatchTST（IC +0.001）；市场状态门控（原始 IC +0.003，中性化 IC 只 +0.0007，提升主要是风格）；头部池内损失（中性化 IC 不变，头部 IC 不升）；缩短训练或固定训练轮数、训练中途的预测取平均（样本内集成无增益；普通日线成员的轮数上限只是防头部翻转的护栏）；风险调整标签的分子先减当日市场（头部 IC 降）；日线价格输入按个股波动缩放（差在种子噪声以内） |
 | **取舍，不是明确的增益** | 风格中性化标签的成员加入集成（中性化 IC +0.005，原始 IC 持平，头部 IC −0.004；旧数据管线，无样本外） |
 | **无效** | 日内去偏移、多期限标签、近期样本加权、按月重训、风格中性化标签（替换日线成员）、截面注意力、相关图、周线分支、LSTM、RankGLU 输出头、SAM、自监督预训练、集成 IC 加权、种子分歧惩罚 |
+| **加因子版** | 带 mach 因子的日线成员作为第 5 个成员：纯 IC +0.007，右尾铰链 IC +0.005，原始头部 IC 不升（按规则是有得有失）；去风格的铰链目标、因子的双线性接法：不超过旧设计加事后去风格 |
 
 一条规律：凡是样本外更好的候选，样本内最近的半年（2026H1）都更差，分不清是更适应近期还是偶然。
 
@@ -141,6 +167,7 @@ MFTG/
 │   ├── build_mftg.py        # 日线，以及 2020 年以前的 5 分钟 K 线
 │   ├── bars15s.py / build_intra15s.py   # mach 15 秒库 → 5 分钟 K 线与主动买卖流（在 mach 的环境里运行）
 │   ├── build_styles.py / build_market.py / build_extra.py   # 风格暴露、市场状态、扩展特征
+│   ├── build_sty6.py / build_sty14.py   # 6 个基本面风格（从 mach）；训练和评估共用的 14 个风格的设计矩阵
 │   ├── train_mftg.py        # 训练（模型、损失、滚动窗口、选项；可保存和载入模型；--traj 只做重训阶段并沿途存预测）
 │   ├── driver_mftg.py       # Colab 驱动
 │   ├── merge_seeds.py       # 按种子分开训练的结果合成一个成员；从 2026H2X 切出 2026H2
@@ -149,10 +176,10 @@ MFTG/
 │   ├── sig_eval.py          # 信号口径评估（IC / 中性化 IC、分组、衰减、风格、增量、分股票池）
 │   ├── sty_eval.py          # 风格暴露（14 个风格的暴露、IC 分解、纯因子收益、行业偏离）
 │   ├── sty_layer.py         # 各风格占 IC 的比例（可加拆分）、原始 / 纯残差十分组、按风格分层的 IC
-│   ├── diag/                # 一次性的诊断脚本（样本外多头端、训练长度实验）
+│   ├── diag/                # 一次性的诊断脚本（样本外多头端、训练长度实验、多头端指标与加因子版的实验臂）
 │   ├── pack.sh / upload_*.sh   # 数据打包与上传
 │   └── tests/               # 滚动窗口切分无泄露检查等
-├── hybrid/                  # 加因子版：因子导出、筛选、打包与评估（旧数据管线上的两批试验）
+├── hybrid/                  # 加因子版：build_pack.py 从 mach 读因子、筛选、打包；其余是旧数据管线上的脚本和记录
 ├── colab/                   # 云端运维：会话启动、保活、监控、结果同步
 ├── manifests/               # build/、runs/ 产物的 sha256 清单
 ├── build/                   # 数据产物（已 gitignore）
@@ -182,6 +209,16 @@ pixi run build-e2e       # 基础面板 → 日线 → 15 秒库聚合的 5 分�
 
 也可以分步运行：`build-base`、`build-mftg`、`build-intra15s`、`build-styles`、`pack`。
 
+加因子版另外需要因子包和风格设计矩阵（都只读 mach）：
+
+```bash
+pixi run python -W ignore hybrid/build_pack.py     # 825 个因子的面板 → 不看标签的筛选 → build/mach/hybrid/extra_h.npy（281 个）
+pixi run python mftg/build_sty6.py                 # 6 个基本面风格
+cd mftg && pixi run python -W ignore build_sty14.py   # 行业 + 14 个风格用的 sty14.npy
+```
+
+训练时把 `extra_h.npy` 和 `sty14.npy` 放进数据包目录。
+
 ### 2. 训练
 
 训练在云端 GPU 上进行，把 `build/mach/mftg/e2e_pack/e2e` 整个数据包传上去。单个成员的训练参数示例：
@@ -194,6 +231,11 @@ python mftg/train_mftg.py --data <数据包目录> --name Daily-Neu --refit 1 --
 # dDMV：去市场化输入 + 风险调整标签（换另一组种子 101,202,303 再训一次，用 merge_runs.py 合并）
 python mftg/train_mftg.py --data <数据包目录> --name dDMV --refit 1 --neutral 1 --no_intra 1 --hidden 128 --seeds 7,11,42 \
     --vol_label 20 --demean 1 --blocks 2022H2,2023H1,2023H2,2024H1,2024H2,2025H1,2025H2,2026H1,2026H2X --save_model 1
+
+# hR1：加因子版的第 5 个成员。dDMV 的配置从 2020-04 起训练，281 个因子走独立分支（三组种子，merge_runs.py 合并成 hR1_9）
+python mftg/train_mftg.py --data <数据包目录> --name hR1 --refit 1 --neutral 1 --no_intra 1 --hidden 128 --seeds 7,11,42 \
+    --vol_label 20 --demean 1 --train_start 20200401 --extra 1 --extra_file extra_h.npy --xmode 1 --val_log 1 \
+    --blocks 2022H2,2023H1,2023H2,2024H1,2024H2,2025H1,2025H2,2026H1,2026H2X --save_model 1
 
 # fVOLf：日线 + 5 分钟 K 线 + 订单流，风险调整标签；每个（窗口，种子）单独一个进程，实例被切断时损失小
 python mftg/train_mftg.py --data <数据包目录> --name fVOLf_k7 --refit 1 --neutral 1 --hidden 128 --flow 1 --vol_label 20 \
@@ -212,6 +254,13 @@ python mftg/merge_runs.py mach/dDMV9 mach/dDMV mach/dDMV_s2 mach/dDMV_s3        
 python mftg/sig_eval.py --out runs/mftg/_sig_eval/mach_main \
     NEU4=mach/Daily-Neu+mach/H256+mach/C800+mach/Full-Neu \
     CAND=_merge/mach/dDMV9+_merge/mach/H256_6+_merge/mach/C800_6+mach/fVOLf           # 第一个集成是基准
+
+# 加因子版
+python mftg/merge_runs.py mach/hR1_9 mach/hR1 mach/hR1_s2 mach/hR1_s3
+python mftg/sig_eval.py --out runs/mftg/_sig_eval/mach_factor \
+    CAND=_merge/mach/dDMV9+_merge/mach/H256_6+_merge/mach/C800_6+mach/fVOLf \
+    FACT=_merge/mach/dDMV9+_merge/mach/H256_6+_merge/mach/C800_6+mach/fVOLf+_merge/mach/hR1_9
+python -W ignore mftg/diag/arm_eval.py a _s2 _s3      # 多头端指标、五个实验臂、判定规则
 ```
 
 ### Colab 运维（早期实验）

@@ -21,7 +21,7 @@ EXT = (r'income|balance|cash_|报表|公告|财务|fundament|分析师|研报|an
 INTRA = r'snap|1m|5m|5min|分钟|15s|日内|minute|intraday|features/v1|_hf|realized'
 OVERRIDE = {
     'mv': 'daily', 'float_mv': 'daily', 'ln_float_mv': 'daily',              # market cap: in the daily input
-    'lowturn_lowpb_rank': 'ext', 'qmj_quality': 'ext', 'fir_implied': 'ext', 'dv_vol_rank': 'ext', 'cal_list_age': 'ext',
+    'lowturn_lowpb_rank': 'ext', 'qmj_quality': 'ext', 'fir_implied': 'ext', 'dv_vol_rank': 'ext', 'list_day': 'ext',
 }
 
 

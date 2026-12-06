@@ -34,3 +34,13 @@
 | `c6_check.py` | 6 轮封顶的 2026H2X 模型（`runs/mftg/mach/*_c6`）：预测与训练长度实验第 6 轮快照的对比 | 打印 |
 | `slot_eval.py [成员]` | 候选集成里只换 dDMV 这个位置：新成员（`mach/<成员>`、`mach/<成员>_s2`）对同种子的 dDMV，按周配对；不带参数时只算种子噪声线。判定规则写在脚本开头，早于结果 | `runs/mftg/_sig_eval/slot_noise/`、`slot_<成员>/`：`weekly.csv.gz`、`noise.csv`、`contrasts.csv`、`stdout.log` |
 | `slot_null_incr.py` | 原版 dDMV 换一组种子相对集成的增量 IC，作为 `slot_eval.py` 里 `incr_ic` 的对照（结果出来后加的，只作记录） | 打印；`slot_noise/null_incr.txt` |
+
+## 多头端指标与加因子版的实验臂（2026-12-05 至 12-06）
+
+结论在 TRACKS.md"加因子版在 mach 上：因子包、多头端指标、五个实验臂"。三个脚本都用行业 + 14 个风格的设计矩阵 `build/mach/mftg/sty14.npy`（`mftg/build_sty14.py`），与训练用的是同一份。
+
+| 脚本 | 做什么 | 输出 |
+|---|---|---|
+| `hinge_eval.py [14]` | 右尾铰链 IC、头部去风格收益和左尾的对应指标，在已有预测上检验：种子噪声线、是否只是纯 IC 换了个尺度。判读规则写在开头，早于结果；14 个风格的设计和左尾指标是之后加的，开头有注明 | `runs/mftg/_sig_eval/hinge0/`、`hinge14/` |
+| `arm_eval.py [a _s2 _s3]` | 加因子版的五个臂（hR0、hR1、hN0、hN1、hN2）和两个事后去风格的对照：加入候选、替换 dDMV 位置、所有成员同样去风格三种形式，逐周配对，四周移动块自助法的标准误。判定规则写在开头，早于任何一个臂的结果；"所有成员同样处理"的形式是看到部分结果后加的，开头有注明 | `runs/mftg/_sig_eval/arms_a/`、`arms_abc/` |
+| `proj_form.py` | 同一个集成的三种去风格口径（事后加的，只作描述） | `runs/mftg/_sig_eval/proj_form/` |

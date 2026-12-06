@@ -52,6 +52,7 @@ def _synthetic(root, T=700, N=120):
     np.save(root / 'flow.npy', rng.normal(size=(T, N, 48, 2)).astype(np.float16))
     np.save(root / 'flow_x.npy', rng.normal(size=(T, N, 48, 3)).astype(np.float16))
     lob = rng.normal(size=(T, N, 48, 4)).astype(np.float16); lob[:T // 2] = 0; np.save(root / 'lob.npy', lob)   # order book only later
+    np.save(root / 'sty14.npy', rng.normal(size=(T, N, 14)).astype(np.float32))                                 # style design (drawn last: the arrays above keep their values)
 
 
 OPTION_SETS = [
@@ -73,6 +74,9 @@ OPTION_SETS = [
     ['--no_intra', '1', '--demean', '1', '--vol_label', '20', '--vol_dm', '1'],
     ['--no_intra', '1', '--demean', '1', '--vol_label', '20', '--vol_scale', '20'],
     ['--vol_scale', '20', '--extra', '1', '--xdrop', '0.2', '--mkt', '2'],
+    ['--no_intra', '1', '--neutral', '3', '--proj', '1', '--hinge', '0.7', '--val_metric', 'hinge'],                 # style-free right-tail objective
+    ['--no_intra', '1', '--neutral', '3', '--proj', '1', '--hinge', '0.7', '--val_metric', 'hinge', '--extra', '1', '--xmode', '2', '--xr', '4'],
+    ['--no_intra', '1', '--val_log', '1', '--extra', '1', '--xmode', '1'],
 ]
 
 
@@ -172,6 +176,53 @@ def test_factor_branch_starts_as_plain_model():
         assert torch.allclose(m(d, None, None, xf), m(d, None), atol=1e-6)      # zero-initialised output layer
         torch.nn.init.normal_(m.xb[-1].weight)
         assert not torch.allclose(m(d, None, None, xf), m(d, None), atol=1e-4)
+
+
+def test_factor_modules_keep_the_bar_path_initialisation():
+    d = torch.randn(5, 20, 10) * 0.01; xf = torch.randn(5, 6)
+    for xmode in (1, 2):
+        torch.manual_seed(0); a = MFTG(d=8, h=8, layers=1, intra=False).eval()
+        torch.manual_seed(0); b = MFTG(d=8, h=8, layers=1, intra=False, nx=6, xmode=xmode).eval()
+        with torch.no_grad(): assert torch.allclose(a(d, None), b(d, None, None, xf), atol=1e-6)     # same seed -> same bar path, factor part starts at zero
+    with torch.no_grad():
+        torch.nn.init.normal_(b.bv.weight)                                                            # bilinear term switched on
+        assert not torch.allclose(a(d, None), b(d, None, None, xf), atol=1e-4)
+
+
+def test_neutral3_label_has_no_style_or_industry_part(tmp_path):
+    D = _cpu_data(tmp_path, neutral=3); D.s14 = np.load(tmp_path / 'e2e' / 'sty14.npy')
+    q = D.day(60); X = D.design(60, q['idx'])
+    assert np.abs(X.T @ q['z']).max() / len(q['z']) < 1e-5
+    Q = D.basis(60, q['idx']); assert np.allclose(Q.T @ Q, np.eye(Q.shape[1]), atol=1e-4) and Q.shape[1] == X.shape[1]
+
+
+def test_projected_predictions_are_style_free(tmp_path):
+    data = tmp_path / 'e2e'; _synthetic(data)
+    cmd = [sys.executable, str(Path(train_mftg.__file__)), '--data', str(data), '--out', str(tmp_path / 'out'), '--name', 'p', '--blocks', '2024H2',
+           '--seeds', '7', '--neutral', '3', '--proj', '1', '--hinge', '0.7', '--val_metric', 'hinge', '--refit', '1', '--epochs', '2', '--patience', '1',
+           '--lookback', '20', '--d', '8', '--hidden', '8', '--layers', '1', '--stride', '10', '--device', 'cpu', '--amp', '0', '--no_intra', '1']
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    z = np.load(tmp_path / 'out' / 'p' / '2024H2_pred.npz'); log = json.loads((tmp_path / 'out' / 'p' / '2024H2_log.json').read_text())
+    assert all(k in log[0]['hist'][0] for k in ('val_ic', 'val_pic', 'val_h'))
+    h = log[0]['hist']; assert log[0]['best_epoch'] >= 1 and abs(log[0]['val_ic'] - max(x['val_h'] for x in h)) < 1e-9      # early stopping follows the hinge metric
+    D = train_mftg.Data(str(data), 'y10', 0, torch.device('cpu'), 20, 3, intra=False); D.s14 = np.load(data / 'sty14.npy')
+    for fd in np.unique(z['feature_date'])[::40]:
+        m = z['feature_date'] == fd; t = int(np.where(D.dint == fd)[0][0]); X = D.design(t, z['stock'][m]); p = z['pred'][m].astype(float)
+        c = [abs(np.corrcoef(p, X[:, k])[0, 1]) for k in range(X.shape[1]) if X[:, k].std() > 0]
+        assert max(c) < 1e-3
+
+
+def test_val_log_does_not_change_the_training(tmp_path):
+    data = tmp_path / 'e2e'; _synthetic(data)
+    base = [sys.executable, str(Path(train_mftg.__file__)), '--data', str(data), '--out', str(tmp_path / 'out'), '--blocks', '2024H2', '--seeds', '7',
+            '--neutral', '1', '--refit', '1', '--epochs', '6', '--patience', '1', '--lookback', '20', '--d', '8', '--hidden', '8', '--layers', '1',
+            '--stride', '10', '--device', 'cpu', '--amp', '0', '--no_intra', '1']
+    for name, extra in [('plain', []), ('logged', ['--val_log', '1'])]:
+        r = subprocess.run(base + ['--name', name] + extra, capture_output=True, text=True, timeout=600); assert r.returncode == 0, r.stderr[-2000:]
+    a, b = np.load(tmp_path / 'out' / 'plain' / '2024H2_pred.npz'), np.load(tmp_path / 'out' / 'logged' / '2024H2_pred.npz')
+    la, lb = (json.loads((tmp_path / 'out' / n / '2024H2_log.json').read_text())[0] for n in ('plain', 'logged'))
+    assert np.array_equal(a['pred'], b['pred']) and la['best_epoch'] == lb['best_epoch'] >= 1 and len(lb['hist']) < 6 + 1 and 'val_h' in lb['hist'][0]
 
 
 def test_extra_keep_selects_columns(tmp_path):

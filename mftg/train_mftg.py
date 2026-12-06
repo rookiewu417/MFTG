@@ -4,7 +4,9 @@ Data (built from the mach store by shared/build_base.py, mftg/build_mftg.py, mft
   axes.npz, intra.npy [T,N,48,5] fp16, daily.npy [T,N,10] fp16, univ.npy, y10.npy, y5.npy, industry.npy, log_circ_mv.npy
   (--extra: extra.npy [T,N,K] fp16 from build_extra.py, appended to the daily inputs; --extra_file / --extra_keep pick a pack
    and a column subset, e.g. the hybrid mach factor pack; --xmode 1 feeds day t's extra inputs to a separate MLP branch
-   instead, added to the sequence state through a zero-initialised layer; --xdrop p drops extra inputs while training)
+   instead, added to the sequence state through a zero-initialised layer; --xmode 2 adds a low-rank bilinear term of the extra inputs
+   and the sequence state to the score; --xdrop p drops extra inputs while training)
+  (--neutral 3 / --proj 1 / --val_metric hinge / --val_log 1: sty14.npy [T,N,14] from build_sty14.py, the style design)
 Model: per-day intraday Transformer over 48 bars -> attention-pooled day vector (last --days_intra days);
        GRU over the last --lookback days of [daily bar embedding, intraday day vector, has-intraday flag] -> score.
        Options: --rnn patch (PatchTST encoder instead of the GRU), --graph k (correlation-graph peer aggregation before the head),
@@ -15,7 +17,9 @@ Model: per-day intraday Transformer over 48 bars -> attention-pooled day vector 
        --lob 1 (order-book channels from build_lob.py, 2024+).
 Loss: -IC against the rank-gauss label (optionally industry+size neutralised, optionally top-quintile weighted,
 optionally plus --pool_w x -IC inside the predicted top --pool_q, optionally risk-adjusted: --vol_label,
-with --vol_dm 1 on the return relative to the day's median stock),
+with --vol_dm 1 on the return relative to the day's median stock; --neutral 3 takes the label's residual on industry + 14 styles,
+--proj 1 projects the prediction off the same design inside the loss and in the saved predictions, --hinge w adds a right-tail term on
+the prediction side, --val_metric hinge stops on the validation hinge IC of the style-free score),
 same windows / label / output format as weave/train.py so evaluation is shared with the Weave track.
 """
 import argparse, json, time
@@ -95,7 +99,7 @@ class Data:
         self.extra = torch.from_numpy(load_extra(r / (extra if isinstance(extra, str) else 'extra.npy'), extra_keep)) if extra else None   # fp16 [T,N,K]
         if extra and not extra_cpu: self.extra = self.extra.to(dev)        # extra_cpu: stays in host memory, gathered per batch
         self.nx = self.extra.shape[2] if extra else 0
-        self.xmode = 0; self.xf = None        # xmode 1: extra inputs of day t only, for the factor branch (Data.x leaves them in self.xf)
+        self.xmode = 0; self.xf = None        # xmode 1 / 2: extra inputs of day t only, for the factor branch (Data.x leaves them in self.xf)
         log('data on gpu', tuple(self.intra.shape), tuple(self.daily.shape), f'{time.time()-t1:.0f}s')
         self._cache = {}; self.train_start = 0; self.train_pool = 0; self.vol_label = 0; self.vol_dm = 0
         self.vs = None; self.vz = None; self.nv = 0     # --vol_scale: [T,N] day's median volatility / own volatility, [T,N] standardised log volatility
@@ -105,6 +109,17 @@ class Data:
         self.im = None                        # [T,N,4] fp16 mean of each stock's SW-1 industry (--demean 2)
         self.idxm = np.load(r / 'index_member.npy', mmap_mode='r') if (r / 'index_member.npy').exists() else None
         self.sty = np.load(r / 'styles.npy', mmap_mode='r') if neutral == 2 else None     # beta, volatility, liquidity, momentum
+        self.s14 = None                       # [T,N,14] style design (sty14.npy: --neutral 3, --proj, pure validation metrics)
+
+    def design(self, t, idx):
+        """SW-1 industry dummies (stocks without an industry form their own group) + the 14 styles of sty14.npy, missing = 0."""
+        ind = self.ind[t, idx]
+        return np.column_stack([(ind == k).astype(np.float64) for k in np.unique(ind)] + [np.nan_to_num(np.asarray(self.s14[t, idx], np.float64))])
+
+    def basis(self, t, idx):
+        """Orthonormal basis [n, r] of the design's column space (float32): p - Q Q'p is the part of p the industries and styles do not span."""
+        U, s, _ = np.linalg.svd(self.design(t, idx), full_matrices=False)
+        return np.ascontiguousarray(U[:, s > 1e-8 * s[0]], dtype=np.float32)
 
     def day(self, t, need_label=True):
         key = (t, need_label)
@@ -122,7 +137,9 @@ class Data:
             yv = [(yk[t, idx] - np.median(yk[t, idx])) if self.vol_dm else yk[t, idx] for yk in self.ys]     # vol_dm: return relative to the day's median stock
             z = np.mean([ndtri((pd.Series(v / sd).rank().to_numpy() - 0.5) / len(idx)) for v in yv], 0)
             z = (z - z.mean()) / (z.std() + 1e-9)
-            if self.neutral:
+            if self.neutral == 3:       # residual on industry + the 14 styles (the design the evaluation uses)
+                X = self.design(t, idx); beta, *_ = np.linalg.lstsq(X, z, rcond=None); z = z - X @ beta; z = z / (z.std() + 1e-9)
+            elif self.neutral:
                 X = [np.ones(len(idx))]; ind = self.ind[t, idx]
                 for k in np.unique(ind[ind >= 0]): X.append((ind == k).astype(float))
                 lm = self.lmv[t, idx]; lm = np.where(np.isfinite(lm), lm, np.nanmean(lm)); X.append((lm - lm.mean()) / (lm.std() + 1e-9))
@@ -141,7 +158,7 @@ class Data:
         self.xf = None
         if self.extra is not None:
             ie = ii if self.extra.device == ii.device else torch.as_tensor(idx)                                 # host copy (--extra_cpu)
-            if self.xmode == 1: self.xf = self.extra[t, ie].to(self.dev).float()                               # [B,nx] day t only
+            if self.xmode in (1, 2): self.xf = self.extra[t, ie].to(self.dev).float()                               # [B,nx] day t only
             else: d = torch.cat([d, self.extra[t - L + 1:t + 1, ie].to(self.dev).permute(1, 0, 2).float()], -1)   # [B,L,10+nx]
         if self.vs is not None:     # price channels as if the stock had the day-t median volatility; its own volatility is one more input (after the extra ones)
             d = torch.cat([d[..., :4] * self.vs[t, ii][:, None, None], d[..., 4:], self.vz[t, ii][:, None, None].expand(-1, d.shape[1], 1)], -1)
@@ -238,15 +255,13 @@ class CorrGraph(nn.Module):
 
 class MFTG(nn.Module):
     def __init__(self, d=32, h=64, layers=2, intra=True, cin=5, xs=0, n_ind=0, center=0, mkt=0, nmk=10, head='mlp', rnn='gru', nx=0,
-                 patch=5, graph=0, lookback=60, ssl=False, weekly=0, xmode=0, xh=128):
+                 patch=5, graph=0, lookback=60, ssl=False, weekly=0, xmode=0, xh=128, xr=8):
         super().__init__()
         self.use_intra = intra; self.cin = cin; self.no_daily = False
         self.xs = None
-        self.xb = None
-        if xmode == 1 and nx:   # factor branch: day-t extra inputs -> MLP -> added to the sequence state; zero output = plain model at start
-            self.xb = nn.Sequential(nn.Linear(nx, xh), nn.SiLU(), nn.Dropout(0.1), nn.Linear(xh, h))
-            nn.init.zeros_(self.xb[-1].weight); nn.init.zeros_(self.xb[-1].bias)
-            nx = 0              # the daily sequence then sees only the 10 bar features
+        self.xb = None; self.bl = None
+        nxf = nx if xmode in (1, 2) else 0      # factors that enter through a branch (day t only); the daily sequence then sees only the 10 bar features
+        if nxf: nx = 0
         if xs:      # cross-sectional layer: each stock attends to the other stocks of the same day (+ industry embedding)
             self.iemb = nn.Embedding(n_ind + 1, h)
             self.xs = nn.TransformerEncoder(nn.TransformerEncoderLayer(h, 4, 2 * h, 0.1, batch_first=True, norm_first=True), xs)
@@ -265,6 +280,13 @@ class MFTG(nn.Module):
             nn.init.zeros_(self.wout.weight); nn.init.zeros_(self.wout.bias)    # starts as the plain model
         self.head = RankGLU(h) if head == 'glu' else \
             nn.Sequential(nn.LayerNorm(h), nn.Linear(h, h), nn.SiLU(), nn.Dropout(0.1), nn.Linear(h, 1))
+        # factor modules are created last, so the same seed gives the bar path the same initial weights with and without factors
+        if xmode == 1 and nxf:  # factor branch: day-t extra inputs -> MLP -> added to the sequence state; zero output = plain model at start
+            self.xb = nn.Sequential(nn.Linear(nxf, xh), nn.SiLU(), nn.Dropout(0.1), nn.Linear(xh, h))
+            nn.init.zeros_(self.xb[-1].weight); nn.init.zeros_(self.xb[-1].bias)
+        if xmode == 2 and nxf:  # low-rank bilinear term: score += b'f + <U h, V f>; b and V start at zero = plain model at start
+            self.bl = nn.Linear(nxf, 1); nn.init.zeros_(self.bl.weight); nn.init.zeros_(self.bl.bias)
+            self.bu = nn.Linear(h, xr, bias=False); self.bv = nn.Linear(nxf, xr, bias=False); nn.init.zeros_(self.bv.weight)
     def forward(self, d, it, ind=None, xf=None):        # d [B,L,10], it [B,Di,48,5], ind [B] industry id + 1 (0 = none), xf [B,nx]
         hw = None
         if self.weekly:                                 # d holds 5 * weekly days: weekly bars -> small GRU, main path keeps the last L
@@ -293,7 +315,9 @@ class MFTG(nn.Module):
         if self.xb is not None and xf is not None: h = h + self.xb(xf)
         if self.graph is not None: h = self.graph(h, d[..., 3])
         if self.xs is not None: h = self.xs((h + self.iemb(ind)).unsqueeze(0))[0]
-        return self.head(h).squeeze(-1)
+        out = self.head(h).squeeze(-1)
+        if self.bl is not None and xf is not None: out = out + self.bl(xf).squeeze(-1) + (self.bu(h) * self.bv(xf)).sum(-1)
+        return out
 
     def ssl_loss(self, d):                              # self-supervised: predict day s+1's 10 bar features from the state at s
         dd = torch.cat([d[..., :4] * 30.0, d[..., 4:10 + self.nx]], -1)
@@ -319,6 +343,14 @@ def rank_ic(p, y):
     return float(np.corrcoef(pd.Series(p).rank().to_numpy(), pd.Series(y).rank().to_numpy())[0, 1])
 
 
+def pure_scores(p, y, X):
+    """Style-free validation metrics for one day (same definitions as mftg/diag/hinge_eval.py): pic = RankIC of the score's residual
+    on the design X, h = right-tail hinge IC corr(max(rp - Q70(rp), 0), e) with rp, e the residuals of the ranked score / ranked return on X."""
+    def zr(v): r = pd.Series(v).rank().to_numpy(); return (r - r.mean()) / (r.std() + 1e-12)
+    B, *_ = np.linalg.lstsq(X, np.column_stack([zr(p), zr(y)]), rcond=None); R = np.column_stack([zr(p), zr(y)]) - X @ B; rp, e = R[:, 0], R[:, 1]
+    return rank_ic(rp, y), float(np.corrcoef(np.maximum(rp - np.quantile(rp, 0.7), 0), e)[0, 1])
+
+
 TRAJ = {}      # --traj: (block, seed) -> [(tag, gradient step, z-scored test predictions fp16)]
 
 
@@ -342,7 +374,7 @@ def run(D, blk, seed, args):
                     n_ind=int(D.ind.max()) + 1, center=args.intra_center, mkt=args.mkt,
                     nmk=D.mkt.shape[1] if D.mkt is not None else 10, head=args.head, rnn=args.rnn, nx=D.nx + D.nv,
                     patch=args.patch, graph=args.graph, lookback=args.lookback, ssl=args.pretrain > 0, weekly=args.weekly,
-                    xmode=args.xmode, xh=args.xh).to(D.dev)
+                    xmode=args.xmode, xh=args.xh, xr=args.xr).to(D.dev)
 
     def fit(days, epochs, val_days=None, snap=None):
         model = build()
@@ -386,7 +418,13 @@ def run(D, blk, seed, args):
                     w *= 1.0 + args.cap_w * np.nan_to_num(us, nan=0.5) ** 2
                 with torch.autocast(**ac): p = model(d, it, ind, xf)
                 yb, wb = torch.from_numpy(q['z'][sel]).to(D.dev), torch.from_numpy(w[sel]).to(D.dev)
-                loss = corr_loss(p.float(), yb, wb)
+                pf = p.float()
+                if args.proj:               # the part of the prediction that industries + 14 styles do not span: no gradient along style directions
+                    Q = torch.from_numpy(D.basis(t, q['idx'][sel])).to(D.dev); pf = pf - Q @ (Q.T @ pf)
+                loss = corr_loss(pf, yb, wb)
+                if args.hinge > 0:          # long-side emphasis on the prediction side: only names the model itself ranks high count
+                    zp = (pf - pf.mean()) / (pf.std() + 1e-8)
+                    loss = (1 - args.hinge) * loss + args.hinge * corr_loss(nn.functional.softplus(args.hinge_k * (zp - args.hinge_c)), yb, wb)
                 if args.pool_w > 0:         # ordering inside the model's own top pool (where the long-only optimiser picks)
                     pm = p.detach() >= torch.quantile(p.detach().float(), 1 - args.pool_q)
                     loss = loss + args.pool_w * corr_loss(p.float()[pm], yb[pm], wb[pm])
@@ -407,9 +445,17 @@ def run(D, blk, seed, args):
                 if step == half: snap(model, 'half', step); model.train()
             rec = {'ep': ep + 1, 'loss': float(np.mean(losses)), 'sec': round(time.time() - te)}
             if snap is not None: snap(model, f'ep{ep + 1}', step)
-            if val_days is not None:
+            if val_days is not None and D.s14 is not None:      # also the style-free metrics; --val_metric picks the one that stops training
+                sc = []
+                for t in val_days:
+                    q = D.day(t)
+                    if 'z' in q: pv = predict(model, t, q['idx']); sc.append((rank_ic(pv, q['yraw']), *pure_scores(pv, q['yraw'], D.design(t, q['idx']))))
+                rec['val_ic'], rec['val_pic'], rec['val_h'] = (float(v) for v in np.mean(sc, 0))
+                vic = rec['val_h'] if args.val_metric == 'hinge' else rec['val_ic']
+            elif val_days is not None:
                 vic = float(np.mean([rank_ic(predict(model, t, D.day(t)['idx']), D.day(t)['yraw']) for t in val_days if 'z' in D.day(t)]))
                 rec['val_ic'] = vic
+            if val_days is not None:
                 if vic > best: best, best_ep, bad = vic, ep + 1, 0; best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
                 else: bad += 1
             hist.append(rec); log(blk[0], 'seed', seed, rec)
@@ -444,7 +490,10 @@ def run(D, blk, seed, args):
                         'info': {k: v for k, v in info.items() if k != 'hist'}}, ckpt)
     preds, meta = [], []
     for t in test:
-        q = D.day(t, need_label=False); preds.append(predict(model, t, q['idx'])); meta.append((t, q['idx']))
+        q = D.day(t, need_label=False); pv = predict(model, t, q['idx'])
+        if args.proj:       # saved predictions are style-free too (the loss never looked at the style part of the output)
+            X = D.design(t, q['idx']); pv = (pv - X @ np.linalg.lstsq(X, pv.astype(np.float64), rcond=None)[0]).astype(np.float32)
+        preds.append(pv); meta.append((t, q['idx']))
     return np.concatenate(preds), meta, info
 
 
@@ -492,7 +541,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data', default='/content/e2e'); ap.add_argument('--out', default='/content/out/e2e')
     ap.add_argument('--name', default='e2e'); ap.add_argument('--blocks', default='2024H2,2025H2')
-    ap.add_argument('--seeds', default='7'); ap.add_argument('--label', default='y10'); ap.add_argument('--neutral', type=int, default=0, help='1 = industry+size neutral label, 2 = also beta/volatility/liquidity/momentum')
+    ap.add_argument('--seeds', default='7'); ap.add_argument('--label', default='y10'); ap.add_argument('--neutral', type=int, default=0, help='1 = industry+size neutral label, 2 = also beta/volatility/liquidity/momentum, 3 = industry + 14 styles (sty14.npy)')
     ap.add_argument('--top_w', type=float, default=0); ap.add_argument('--refit', type=int, default=0)
     ap.add_argument('--epochs', type=int, default=30); ap.add_argument('--patience', type=int, default=5)
     ap.add_argument('--lr', type=float, default=5e-4); ap.add_argument('--wd', type=float, default=1e-4)
@@ -533,7 +582,14 @@ def main():
     ap.add_argument('--xdrop', type=float, default=0, help='training-time dropout on the extra inputs, per sample and input')
     ap.add_argument('--extra_file', default='extra.npy', help='file name of the extra inputs inside --data (e.g. a hybrid factor pack)')
     ap.add_argument('--extra_keep', default='', help='text file of extra input names to keep (one per line; names from <pack>_names.json)')
-    ap.add_argument('--xmode', type=int, default=0, help='extra inputs: 0 = appended to every day of the daily sequence, 1 = day t only, separate MLP branch added to the sequence state')
+    ap.add_argument('--xmode', type=int, default=0, help='extra inputs: 0 = appended to every day of the daily sequence, 1 = day t only, separate MLP branch added to the sequence state, '
+                    '2 = day t only, low-rank bilinear term with the sequence state added to the score')
+    ap.add_argument('--xr', type=int, default=8, help='rank of the --xmode 2 bilinear term')
+    ap.add_argument('--proj', type=int, default=0, help='1 = project the prediction off industry + 14 styles (sty14.npy) inside the loss and in the saved predictions')
+    ap.add_argument('--hinge', type=float, default=0, help='weight of the prediction-side right-tail term: loss = (1 - w) * corr(p, z) + w * corr(softplus(k * (zscore(p) - c)), z)')
+    ap.add_argument('--hinge_k', type=float, default=4.0); ap.add_argument('--hinge_c', type=float, default=0.5)
+    ap.add_argument('--val_metric', default='ric', help='early stopping on: ric = raw RankIC (default), hinge = right-tail hinge IC on style-free returns (needs sty14.npy)')
+    ap.add_argument('--val_log', type=int, default=0, help='1 = also log the style-free validation metrics every epoch (needs sty14.npy); does not change what is trained')
     ap.add_argument('--xh', type=int, default=128, help='hidden width of the --xmode 1 factor branch')
     ap.add_argument('--xlr', type=float, default=1.0, help='learning-rate multiplier of the --xmode 1 factor branch (< 1: the bar path learns first)')
     ap.add_argument('--extra_cpu', type=int, default=0, help='keep the extra inputs in host memory (gathered per batch; cheap with --xmode 1)')
@@ -558,6 +614,7 @@ def main():
     if a.flow >= 2: unpack_flow(a.data, '/content/up/flowx.tgz.part', 'flow_x.npy', 'FLOWX_DONE')
     if a.lob: unpack_flow(a.data, '/content/up/lob.tgz.part', 'lob.npy', 'LOB_DONE')
     D = Data(a.data, a.label, a.neutral, torch.device(a.device), a.lookback, a.days_intra, a.flow, not a.no_intra, bool(a.mkt), (a.extra_file if a.extra else False), a.extra_keep, bool(a.extra_cpu))
+    if a.neutral == 3 or a.proj or a.val_log or a.val_metric != 'ric': D.s14 = np.load(Path(a.data) / 'sty14.npy', mmap_mode='r')
     D.xmode = a.xmode; D.train_start = a.train_start; D.train_pool = a.train_pool; D.vol_label = a.vol_label; D.vol_dm = a.vol_dm
     if a.vol_scale: vol_scale_inputs(D, a.vol_scale, a.xmode)
     if a.lob: D.lob = torch.from_numpy(np.load(Path(a.data) / 'lob.npy', mmap_mode='r')[:]).to(D.dev)

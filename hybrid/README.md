@@ -1,10 +1,35 @@
 # hybrid：行情 + 手写因子
 
-MFTG 端到端模型的变体。输入除了原始行情（日线、5 分钟 K 线、15 秒订单流），还加入本地 mach 库（`~/projects/mach`）里的手写因子。
+MFTG 的"加因子版"：端到端模型的输入除了原始行情，还加入本地 mach 因子库（`~/projects/mach`）里的手写因子。
 
-状态：第一、二批已训练并按信号口径评估（2026-11-01）。训练用的 GPU 机器和 CPU 机器均已不可用，运行产物已丢失，仅保留代码和下文的结论。
+**现状（2026-12-06）**：mach 上的版本已做完。加因子版 = 端到端版的候选集成 + 一个带 281 个因子的日线成员（hR1_9）。完整记录在根目录 TRACKS.md"加因子版在 mach 上：因子包、多头端指标、五个实验臂"，结果摘要在根目录 README。本文件第一节是 mach 上的做法；其后各节是 2026-10-31 至 11-02 在旧数据管线上的试验记录（产物已丢失，结论保留，mach 上的结果与之一致）。
 
-2026-11-22 起这是 MFTG 的"加因子版"，与端到端版并行。端到端版已经把数据读取迁到 mach 并在新数据包上重训完（见根目录 TRACKS.md 的"迁移到 mach 与完整重训"）；加因子版在 mach 上还没有开始。下面的差异导出流程是为旧环境写的，在 mach 上要改成直接读 mach 的因子存储，因子也要按 mach 现在的目录重新筛选。
+## mach 上的版本
+
+**因子包**（`build_pack.py`，只读 mach，替代下文的差异导出流程）：
+
+```bash
+pixi run python -W ignore hybrid/build_pack.py                  # 三步都跑：panels → screen → pack
+pixi run python -W ignore hybrid/build_pack.py --stage pack --names wide_ext.txt --pack extra_ext   # 另打一个子集
+```
+
+| 步骤 | 产物（`build/mach/hybrid/`） |
+|---|---|
+| panels | `panel/<key>.npy`：mach 目录里每个变体（825 个）在 MFTG 坐标轴上的面板，按天在股票池内 rank-gauss，缺失为 0；`stats.csv`：覆盖率，以及只作报告的 IC |
+| screen | `wide.txt`（691 个）、`main.txt`（281 个），按数据来源分组的 `*_daily / _intra / _ext / _mkt.txt`，`screen_report.csv`（每个变体被剔除的原因） |
+| pack | `extra_h.npy`（主集合，[2039, 5470, 281]，fp16，5.8 GB）+ `extra_h_names.json`，接 `train_mftg.py --extra 1 --extra_file extra_h.npy` |
+
+筛选规则和下文"筛选规则"一节相同（不看标签），多了两条：逐笔、盘口类 95 个先不进主包（多数是新旧值拼接，切点在样本外窗口内；其余 2024–25 年才有值）；主集合是在宽集合内按 \|ρ\| ≥ 0.5 再去一次重。825 个里：逐笔 / 盘口 95、状态变量 4、覆盖率 20、近重复 15，宽集合 691（日内 407、日线 148、非行情 136），主集合 281（151 / 70 / 60）。
+
+**成员**：hR1 = dDMV 的配置（`--refit 1 --neutral 1 --no_intra 1 --hidden 128 --vol_label 20 --demean 1`）+ `--train_start 20200401 --extra 1 --extra_file extra_h.npy --xmode 1`，三组种子合并成 `_merge/mach/hR1_9`，作为第 5 个成员加入候选。对照 hR0 是同样的配置不带因子。
+
+**结果**（样本内 197 周，相对候选；详见 TRACKS.md）：纯 IC +0.0067（t 5.7，8/8 个半年），中性化 IC +0.0073，RankIC +0.0029，右尾铰链 IC +0.0051（t 4.5，8/8），头部去风格收益 +4.6 bp / 10 日（t 2.2），原始头部 IC −0.002；不带因子的 hR0 加入没有增量。空头端的增益大于多头端。把训练目标改成去风格、强调头部的版本（hN0 / hN1），以及双线性接法（hN2），都没有超过旧设计加事后去风格。评估脚本 `mftg/diag/arm_eval.py`（判定规则写在开头）、`mftg/diag/hinge_eval.py`、`mftg/diag/proj_form.py`。
+
+下面各节的脚本（`export_delta.py`、`build_factors.py`、`screen.py`、`build_extra.py`、`run_adl.sh`、`eval_batch.sh`、`probe_groups.sh`、`lin_probe.py`、`attrib.py`、`exposure.py`）是为旧环境写的，没有迁到 mach。
+
+---
+
+# 旧数据管线上的试验（2026-10-31 至 11-02）
 
 ## 因子数据从哪来
 
@@ -228,6 +253,6 @@ hFVext = hFV278 的配置（日线 + 5 分钟 K 线 Transformer + 订单流）�
 - 行业方向和 CAND-C 相同（低配通信、军工、计算机、传媒、电子；高配环保、轻工、纺服、银行、交运），幅度小约 1/4；行业部分的 IC 贡献从 +2% 变成 −2%。
 - 分层：在高换手、高波动层里信号最强（层内 IC 约 0.19 / 0.17），最大市值层最弱（0.087，B 和 CAND-C 一样）；B 在各层都与 CAND-C 持平或略高。
 
-## 下一步（待定）
+## 后续
 
-1. 是否把 hF278_9 作为第 4 个成员纳入候选组合，需要用户决定（不再是"只用原始行情"）；最终要用 2026 年 10–12 月的数据复核。
+2026-11-22 起项目分端到端版和加因子版两个版本；加因子版在 mach 上重做的结果见本文件第一节和根目录 TRACKS.md。

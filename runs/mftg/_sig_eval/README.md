@@ -90,3 +90,27 @@ python mftg/sig_eval.py --out runs/mftg/_sig_eval/traj_ens \
 | `slot_noise/` | `mftg/diag/slot_eval.py`、`slot_null_incr.py` | 候选集成的 dDMV 位置换种子（dDMV、dDMV_s2、dDMV_s3）时各指标的差，即噪声线；`null_incr.txt` 是换种子的增量 IC |
 | `slot_dDMVm/` | `mftg/diag/slot_eval.py dDMVm` | 风险调整标签的分子先减当日截面中位数（`--vol_dm 1`）的成员放进该位置 |
 | `slot_dDMVs/` | `mftg/diag/slot_eval.py dDMVs` | 日线价格输入按个股波动缩放（`--vol_scale 20`）的成员放进该位置 |
+
+## 加因子版：多头端指标与五个实验臂（2026-12-05 至 12-06）
+
+结论和表格在 TRACKS.md"加因子版在 mach 上：因子包、多头端指标、五个实验臂"。
+
+| 目录 | 脚本 | 内容 |
+|---|---|---|
+| `hinge0/`、`hinge14/` | `mftg/diag/hinge_eval.py`、`hinge_eval.py 14` | 右尾铰链 IC 等多头端指标在已有预测上的检验（5 个风格 / 14 个风格的设计矩阵）：种子噪声线、候选对基准、训练长度和标签实验这些已知对比；`weekly.csv.gz` 逐周，`noise.csv`、`contrasts.csv` |
+| `arms_a/` | `mftg/diag/arm_eval.py` | 五个臂的第一组种子：加入候选（ADD）、替换 dDMV 位置（REP）、所有成员同样去风格（PADD）三种形式的逐周指标和配对对比 |
+| `arms_abc/` | `mftg/diag/arm_eval.py a _s2 _s3` | 三组种子各自和合并（pool）的结果，噪声线和按规则的判定在 `arms_abc.stdout.log` 末尾 |
+| `proj_form/` | `mftg/diag/proj_form.py` | 候选和基准的三种去风格口径：先排名再取残差、对集成打分取残差、成员各自取残差 |
+| `mach_factor/` | `mftg/sig_eval.py` | 原有口径下的加因子版：候选、候选 + hR1_9、候选 + hR0_9（对照）、hR1_9 替换 dDMV9、基准，以及三个成员单独 |
+
+```bash
+python -W ignore mftg/diag/hinge_eval.py; python -W ignore mftg/diag/hinge_eval.py 14
+python -W ignore mftg/diag/arm_eval.py; python -W ignore mftg/diag/arm_eval.py a _s2 _s3
+python -W ignore mftg/diag/proj_form.py
+M=mach; G=_merge/mach
+python mftg/merge_runs.py mach/hR1_9 mach/hR1 mach/hR1_s2 mach/hR1_s3; python mftg/merge_runs.py mach/hR0_9 mach/hR0 mach/hR0_s2 mach/hR0_s3
+python mftg/sig_eval.py --out runs/mftg/_sig_eval/mach_factor \
+    CAND=$G/dDMV9+$G/H256_6+$G/C800_6+$M/fVOLf FACT=$G/dDMV9+$G/H256_6+$G/C800_6+$M/fVOLf+$G/hR1_9 \
+    CAND+hR0=$G/dDMV9+$G/H256_6+$G/C800_6+$M/fVOLf+$G/hR0_9 R_hR1=$G/hR1_9+$G/H256_6+$G/C800_6+$M/fVOLf \
+    NEU4=$M/Daily-Neu+$M/H256+$M/C800+$M/Full-Neu m_dDMV9=$G/dDMV9 m_hR1_9=$G/hR1_9 m_hR0_9=$G/hR0_9
+```
